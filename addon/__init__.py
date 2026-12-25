@@ -1,0 +1,360 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import bpy
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
+from bpy.types import Operator, Panel, PropertyGroup
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import traceback
+
+_active = None
+_last = None
+_status = {}
+_ended = ""
+_SCALES = [('1', "全分辨率", ""), ('2', "1/2", ""), ('4', "1/4", "")]
+_modes = [('NATIVE', "原生", "保留目标分辨率和透明通道"),
+          ('QUALITY', "FSR 1 · 质量", "以目标宽高的约 77% 渲染，再放大 1.3 倍"),
+          ('BALANCED', "FSR 1 · 均衡", "以目标宽高的约 67% 渲染，再放大 1.5 倍"),
+          ('FAST', "FSR 1 · 预览", "以目标宽高的 50% 渲染，再放大 2 倍")]
+_factors = dict(zip([i[0] for i in _modes], [1, 1.3, 1.5, 2]))
+
+
+class RRA_Settings(PropertyGroup):
+    mode: EnumProperty(name="输出方式", items=_modes, default='NATIVE')
+    sharp: FloatProperty(name="自适应锐化", min=0, max=1, default=0.35,
+                         description="0 仅放大，1 使用完整 RCAS 锐化，细线较多建议从低值开始")
+    ee_samples: IntProperty(name="渲染采样", min=1, max=4096, default=16)
+    tune: BoolProperty(name="调整光追与快速全局光照", default=False,
+                       description="开启屏幕空间光追、光追降噪和快速全局光照。关闭时沿用工程设置")
+    rt: EnumProperty(name="光追分辨率", items=_SCALES, default='2')
+    gi: EnumProperty(name="快速 GI 分辨率", items=_SCALES, default='2')
+    cycles_samples: IntProperty(name="最大采样", default=16, min=1, max=4096)
+    adaptive: BoolProperty(name="自适应采样", default=True)
+    threshold: FloatProperty(name="噪声阈值", default=0.04, min=0.001, max=1, precision=3)
+    hip: BoolProperty(name="AMD HIP 渲染", default=True,
+                      description="在副本中启用 HIP 设备，关闭则使用 CPU")
+    reuse: BoolProperty(name="动画复用渲染数据", default=True,
+                        description="复用场景数据以减少逐帧准备时间，可能占用更多内存")
+    path: StringProperty(name="输出目录", subtype='DIR_PATH', options={'PATH_SUPPORTS_BLEND_RELATIVE'}, default="//RRA/",
+                         description="每次在此目录下新建单独文件夹。未保存的工程请使用绝对路径")
+
+
+def sizes(s):
+    r = s.render
+    target = [max(1, v*r.resolution_percentage//100) for v in (r.resolution_x,r.resolution_y)]
+    return target, [round(v / _factors[s.rra.mode]) for v in target]
+
+
+def frames(s, anim):
+    if not anim:
+        return (s.frame_current, s.frame_current, 1)
+    if s.use_preview_range:
+        return (s.frame_preview_start, s.frame_preview_end, s.frame_step)
+    return (s.frame_start, s.frame_end, s.frame_step)
+
+
+def plan(s, anim):
+    r, p = s.render, s.rra
+    if r.engine not in {'CYCLES', 'BLENDER_EEVEE'}:
+        raise ValueError("请先选择 EEVEE 或 Cycles")
+    if not s.camera and not any(m.camera for m in s.timeline_markers):
+        raise ValueError("请先设置场景相机")
+    if r.use_border or r.use_multiview:
+        raise ValueError("暂不支持渲染区域或多视图，请先关闭")
+    if r.use_sequencer and s.sequence_editor and len(s.sequence_editor.strips):
+        raise ValueError("请先关闭后期处理中的序列编辑器，避免遗漏剪辑")
+    if p.mode != 'NATIVE':
+        if r.film_transparent:
+            raise ValueError("透明胶片请使用原生模式")
+        if s.display_settings.display_device != 'sRGB':
+            raise ValueError("FSR 1 仅支持 sRGB 显示设备，请使用原生模式")
+    target, internal = sizes(s)
+    if min(internal) < 4 or max(target) > 8192:
+        raise ValueError("内部宽高至少 4 像素，输出宽高最多 8192 像素")
+    first, last, step = frames(s, anim)
+    if first > last:
+        raise ValueError("帧范围无效")
+    opts = {key:getattr(p,key) for key in RRA_Settings.__annotations__ if key != "path"}
+    return dict(opts, scene=s.name, engine=r.engine, target=target, internal=internal,
+                animation=anim, range=[first,last,step], subframe=s.frame_subframe,
+                total=len(range(first,last+1,step)))
+
+
+def read_status(folder):
+    try:
+        return json.loads((folder / 'progress.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def redraw():
+    for wm in bpy.data.window_managers:
+        for window in wm.windows:
+            for area in window.screen.areas:
+                if area.type in {'PROPERTIES','VIEW_3D'}:
+                    area.tag_redraw()
+
+
+class Task:
+    def __init__(self, folder, options):
+        self.root = folder
+        self.options = options
+        self.scratch = folder / '_temp'
+        self.scratch.mkdir()
+        self.process = None
+        self.started = time.monotonic()
+
+    def start(self):
+        (self.root / 'job.json').write_text(json.dumps(self.options, ensure_ascii=False, indent=2),
+                                            encoding='utf-8')
+        snap = self.scratch / 'scene.blend'
+        result = bpy.ops.wm.save_as_mainfile(filepath=str(snap), copy=True, check_existing=False,
+                                              relative_remap=True, compress=False)
+        if 'FINISHED' not in result or not snap.is_file():
+            raise RuntimeError("保存工程副本失败")
+        cmd = [bpy.app.binary_path, '-b', '--factory-startup', '--disable-autoexec', str(snap),
+               '--python-exit-code', '2', '-P', str(Path(__file__).with_name('worker.py')),
+               '--', str(self.root)]
+        with (self.root / 'render.log').open('wb') as log:
+            self.process = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                            stdin=subprocess.DEVNULL,
+                                            creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def clean(self):
+        # Only remove files generated inside this task's unique scratch folder.
+        try:
+            for f in self.scratch.iterdir():
+                if f.name in {'scene.blend','still.png','ready.png'} or (
+                        f.suffix == '.png' and f.stem.startswith('raw_') and
+                        f.stem[4:].lstrip('-').isdigit()):
+                    f.unlink(missing_ok=True)
+            self.scratch.rmdir()
+        except OSError:
+            return False
+        return True
+
+
+def finish(cancel=False):
+    global _active, _status, _ended
+    task = _active
+    if not task:
+        return
+    proc = task.process
+    if proc.poll() is None:
+        if not cancel:
+            return
+        try:
+            proc.terminate()
+        except PermissionError:
+            if proc.poll() is None:
+                raise
+        proc.wait(timeout=10)
+    _status = read_status(task.root)
+    if proc.returncode == 0 and _status.get('state') == 'complete':
+        _ended = 'complete'
+    elif cancel and _status.get('state') != 'failed':
+        _ended = 'cancelled'
+    else:
+        _ended = 'failed'
+    _status.update(returncode=proc.returncode, state=_ended, wall=round(time.monotonic()-task.started,2))
+    if _ended != 'complete':
+        _status['completed'] = sum(1 for path in task.root.glob('frame_*.png'))
+    if not task.clean():
+        _status['cleanup'] = True
+    _active = None
+    try:
+        (task.root / "result.json").write_text(json.dumps(_status, ensure_ascii=False, indent=2),
+                                               encoding='utf-8')
+    except OSError:
+        traceback.print_exc()
+    redraw()
+
+
+def poll_job():
+    global _status
+    if _active is None:
+        return None
+    if _active.process.poll() is not None:
+        finish()
+        return None
+    info = read_status(_active.root)
+    if info.get('state') == 'failed':
+        finish(True)
+        return None
+    if info:
+        _status = info
+    redraw()
+    return 0.35
+
+
+class RRA_OT_render(Operator):
+    bl_idname = 'rra.render'
+    bl_label = "RRA 后台渲染"
+    bl_description = "渲染临时工程副本，另存为 8 位 PNG。需要先保存外部贴图并烘焙模拟"
+    animation: BoolProperty(default=False)
+
+    @classmethod
+    def poll(cls, context):
+        return _active is None and not bpy.app.is_job_running('RENDER')
+
+    def execute(self, context):
+        global _active, _last, _status, _ended
+        task = None
+        try:
+            s = context.scene
+            options = plan(s, self.animation)
+            path = s.rra.path.strip()
+            if not path or (path.startswith('//') and not bpy.data.filepath):
+                raise ValueError("请指定绝对输出目录或先保存工程")
+            base = Path(bpy.path.abspath(path))
+            if not base.is_absolute():
+                raise ValueError("输出目录必须是绝对路径或以 // 开头")
+            base.mkdir(parents=True, exist_ok=True)
+            folder = Path(tempfile.mkdtemp(prefix=time.strftime('RRA_%Y%m%d_%H%M%S_'), dir=base))
+            task = Task(folder, options)
+            task.start()
+        except Exception as exc:
+            if task:
+                task.clean()
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        _active = _last = task
+        _status, _ended = {}, ""
+        if not bpy.app.timers.is_registered(poll_job):
+            bpy.app.timers.register(poll_job, first_interval=0.3, persistent=True)
+        redraw()
+        self.report({'INFO'}, "后台任务已启动，进度见渲染属性中的 RRA 面板")
+        return {'FINISHED'}
+
+
+class RRA_OT_cancel(Operator):
+    bl_idname = 'rra.cancel'
+    bl_label = "停止任务"
+    bl_description = "仅停止当前 RRA 后台渲染，保留已完成的 PNG"
+
+    def execute(self, context):
+        finish(True)
+        return {'FINISHED'}
+
+
+class RRA_OT_open(Operator):
+    bl_idname = 'rra.open_folder'
+    bl_label = "打开本次输出目录"
+
+    def execute(self, context):
+        if not _last or not _last.root.is_dir():
+            self.report({'ERROR'}, "输出目录不存在")
+            return {'CANCELLED'}
+        os.startfile(str(_last.root))
+        return {'FINISHED'}
+
+
+class RRA_PT_panel(Panel):
+    bl_label = "RRA  ·  渲染加速"
+    bl_space_type = 'PROPERTIES'
+    bl_region_type = 'WINDOW'
+    bl_context = 'render'
+    bl_order = -100
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene
+        p = s.rra
+        if _last:
+            job = layout.box()
+            done = _status.get("completed", 0)
+            total = _last.options["total"]
+            if _active:
+                title = "正在加载副本" if not _status.get('samples') else "正在渲染"
+                job.progress(factor=min(1.0, done / total), text=f"{title}   {done} / {total}")
+                job.operator("rra.cancel",icon='CANCEL')
+            else:
+                title = {'cancelled':'已停止','complete':'完成','failed':'失败'}.get(_status.get('state'),'已结束')
+                job.label(text=f"{title}   {done} / {total} 帧   {_status.get('wall',0):.1f} 秒",
+                          icon='ERROR' if _status.get('state')=='failed' else 'CHECKMARK')
+                if _status.get('state')=='failed':
+                    msg = _status.get('error','请查看输出目录中的 render.log')
+                    for i in range(0,min(len(msg),140),20):
+                        job.label(text=msg[i:i+20])
+                if _status.get('cleanup'):
+                    job.label(text="临时目录未清空，请检查 _temp",icon='ERROR')
+            job.operator("rra.open_folder",icon='FILE_FOLDER')
+        if _active:
+            return
+        eng = s.render.engine
+        if eng not in {'BLENDER_EEVEE', 'CYCLES'}:
+            layout.label(text="请先选择 EEVEE 或 Cycles")
+            return
+        layout.label(text=('Cycles  ·  低采样与降噪' if eng == 'CYCLES' else 'EEVEE  ·  采样与光照'), icon='SCENE')
+        col = layout.column(align=True)
+        col.use_property_split = False
+        col.use_property_decorate = False
+        if eng == 'CYCLES':
+            col.prop(p,'hip')
+            col.prop(p,'cycles_samples')
+            col.prop(p,'adaptive')
+            if p.adaptive:
+                col.prop(p,'threshold')
+            col.prop(p,'reuse')
+            layout.label(text="降噪  ·  OpenImageDenoise",icon='CHECKMARK')
+        else:
+            col.prop(p,'ee_samples')
+            col.prop(p,'tune')
+            if p.tune:
+                for key, caption in (('rt', '光追分辨率'), ('gi', '快速 GI 分辨率')):
+                    row = col.split(factor=0.5, align=True)
+                    row.label(text=caption)
+                    row.prop(p, key, text="")
+            else:
+                layout.label(text="光追与全局光照沿用工程设置",icon='INFO')
+        box = layout.box()
+        box.prop(p,'mode', text="")
+        if p.mode != 'NATIVE':
+            box.prop(p,'sharp',slider=True)
+        target, inside = sizes(s)
+        box.label(text=f"{inside[0]} × {inside[1]}   →   {target[0]} × {target[1]}")
+        box.label(text="PNG · 8 位 · "+("RGBA" if p.mode=='NATIVE' else "RGB · 仅不透明画面"))
+        layout.label(text='输出目录',icon='FILE_FOLDER')
+        layout.prop(p,'path',text="")
+        start, end, step = frames(s, True)
+        layout.label(text=("预览范围" if s.use_preview_range else "动画范围")+f"   {start} – {end}   ·   步长 {step}")
+        row=layout.row(align=True)
+        row.scale_y=1.35
+        row.operator("rra.render",text="当前帧",icon='RENDER_STILL').animation=False
+        row.operator("rra.render",text="动画",icon='RENDER_ANIMATION').animation=True
+        layout.label(text="使用副本，模拟请先烘焙", icon='INFO')
+        if not bpy.data.filepath and p.path.startswith('//'):
+            layout.label(text="请先保存或选绝对路径", icon='ERROR')
+        if p.mode != 'NATIVE' and s.render.film_transparent:
+            layout.label(text="透明胶片请用原生模式", icon='ERROR')
+
+
+class RRA_PT_sidebar(Panel):
+    bl_label = "RRA  ·  渲染加速"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "RRA"
+
+    def draw(self, context):
+        RRA_PT_panel.draw(self, context)
+
+
+_classes = (RRA_Settings, RRA_OT_render, RRA_OT_cancel, RRA_OT_open, RRA_PT_panel, RRA_PT_sidebar)
+
+
+def register():
+    for cls in _classes:
+        bpy.utils.register_class(cls)
+    bpy.types.Scene.rra = PointerProperty(type=RRA_Settings)
+
+
+def unregister():
+    if bpy.app.timers.is_registered(poll_job):
+        bpy.app.timers.unregister(poll_job)
+    finish(True)
+    del bpy.types.Scene.rra
+    for cls in reversed(_classes):
+        bpy.utils.unregister_class(cls)
