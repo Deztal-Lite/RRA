@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#define NOMINMAX
+#include <algorithm>
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdio>
@@ -50,8 +52,8 @@ struct ComScope {
  HRESULT result=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
  ~ComScope(){if(SUCCEEDED(result))CoUninitialize();}
 };
-static int process(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,unsigned W,unsigned H,float sharp){
- if(!config || !path || !out || w<1 || h<1 || W<w || H<h || W>8192 || H>8192) return -2;
+API decode(const wchar_t* path,unsigned w,unsigned h,BYTE* in){
+ if(!path || !in || !w || !h || w>8192 || h>8192) return -2;
  ComScope scope;
  if(scope.result!=RPC_E_CHANGED_MODE) {CHK(scope.result)}
  ComPtr<IWICImagingFactory> factory;
@@ -65,11 +67,19 @@ static int process(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,
  ComPtr<IWICFormatConverter> converter;
  CHK(factory->CreateFormatConverter(&converter))
  CHK(converter->Initialize(frame.Get(),GUID_WICPixelFormat32bppRGBA,WICBitmapDitherTypeNone,nullptr,0,WICBitmapPaletteTypeCustom))
+
+ CHK(converter->CopyPixels(nullptr,w*4,UINT(w*h*4),in))
+ return 0;
+}
+
+static int process(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,unsigned W,unsigned H,float sharp,int protect){
+ if(!config || !path || !out || w<1 || h<1 || W<w || H<h || W>8192 || H>8192) return -2;
  std::vector<BYTE> pixels(w*h*4);
  BYTE *in=pixels.data();
- CHK(converter->CopyPixels(nullptr,w*4,UINT(pixels.size()),in))
+ int err=decode(path,w,h,in);
+ if(err) return err;
  for(size_t k=3;k<pixels.size();k+=4) if(in[k]!=255) return -5;
- float cb[4]={sharp,0,0,0};
+ float cb[4]={sharp,float(protect),0,0};
  c->UpdateSubresource(config.Get(),0,nullptr,cb,0,0);
 
  D3D11_TEXTURE2D_DESC t={};t.Width=w;t.Height=h;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -99,12 +109,49 @@ static int process(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,
  return 0;
 }
 
-API upscale(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,unsigned W,unsigned H,float sharp){
- try {return process(path,w,h,out,W,H,sharp);} catch(...) {return -4;}
+API upscale(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,unsigned W,unsigned H,float sharp,int protect){
+ try {return process(path,w,h,out,W,H,sharp,protect);} catch(...) {return -4;}
 }
 
 API release_gpu(){
  if(c){c->ClearState();c->Flush();}
  config.Reset(); samp.Reset(); r.Reset(); e.Reset(); c.Reset(); d.Reset();
  return 0;
+}
+
+// Screen-space stabilization for small residuals only. No extrapolation or motion vectors.
+// Source and history are separate buffers; never read an already filtered neighbor.
+static inline int delta(const BYTE* a,const BYTE* b){
+ return std::max(abs(a[0]-b[0]),std::max(abs(a[1]-b[1]),abs(a[2]-b[2])));
+}
+API stabilize(const BYTE *now,const BYTE *old,BYTE *out,int w,int h,float strength){
+ if(!now || !old || !out || w<3 || h<3 || w>8192 || h>8192) return -1;
+ const int stride=4*w;
+ memcpy(out,now,size_t(h)*stride);
+ int changed=0;
+ for(int y=1;y<h-1;y++){
+  for(int x=1;x<w-1;x++){
+   int i=y*stride+x*4;
+   auto a=now+i,b=old+i;
+   if(a[3]!=255 || b[3]!=255) continue;
+   int diff=delta(a,b);
+   if(!diff || diff>=22) continue;
+   int edge=0, motion=diff;
+   for(int step:{-4,4,-stride,stride}){
+    edge=std::max(edge,delta(a,a+step));
+    motion=std::max(motion,delta(a+step,b+step));
+    if(a[step+3]!=255 || b[step+3]!=255) motion=255;
+   }
+   if(edge>=48 || motion>=30) continue;
+   float weight=strength*std::min(1.f,(22-diff)/10.f)
+                         *std::min(1.f,(30-motion)/14.f)
+                         *std::min(1.f,(48-edge)/31.f);
+   for(int k=0;k<3;k++){
+    int d=std::clamp(int((int(b[k])-a[k])*weight+((b[k]>a[k])?.5f:-.5f)),-5,5);
+    out[i+k]=BYTE(int(a[k])+d);
+   }
+   if(delta(a,out+i)) changed++;
+  }
+ }
+ return changed;
 }

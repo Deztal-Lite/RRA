@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run inside a private background Blender process, never in the editing session."""
 import ctypes as ct
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -42,29 +43,46 @@ def png_chunk(f, key, data):
     f.write(struct.pack(">I", zlib.crc32(data, zlib.crc32(key))))
 
 
-def encode_png(file, pixels):
+def encode_png(file, pixels, alpha=False):
     # Already display-referred RGB. Sub filter keeps fast zlib compression practical.
     h, w = pixels.shape[:2]
-    rows = np.empty((h, w*3+1), dtype=np.uint8)
+    ch = 4 if alpha else 3
+    rows = np.empty((h, w*ch+1), dtype=np.uint8)
     rows[:, 0] = 1
-    rgb = rows[:, 1:].reshape(h, w, 3)
-    rgb[:, 0] = pixels[:, 0, :3]
-    np.subtract(pixels[:, 1:, :3], pixels[:, :-1, :3], out=rgb[:, 1:])
+    rgb = rows[:, 1:].reshape(h, w, ch)
+    rgb[:, 0] = pixels[:, 0, :ch]
+    np.subtract(pixels[:, 1:, :ch], pixels[:, :-1, :ch], out=rgb[:, 1:])
     with file.open("wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n")
-        png_chunk(f, b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+        png_chunk(f, b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if alpha else 2, 0, 0, 0))
         png_chunk(f, b"sRGB", b"\x00")
         png_chunk(f, b"IDAT", zlib.compress(rows, 1))
         png_chunk(f, b"IEND", b"")
 
 
+_spec = importlib.util.spec_from_file_location('rra_tools', Path(__file__).with_name('advanced.py'))
+tools = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tools)
+dll = ct.CDLL(str(Path(__file__).with_name("rra_fsr.dll")))
+dll.decode.argtypes = [ct.c_wchar_p, ct.c_uint, ct.c_uint, ct.c_void_p]
+dll.stabilize.argtypes = [ct.c_void_p]*3 + [ct.c_int, ct.c_int, ct.c_float]
+
+
+def decode(path):
+    w, h = job["target"]
+    buf = np.empty((h,w,4), np.uint8)
+    rc = dll.decode(str(path),w,h,buf.ctypes.data)
+    if rc:
+        raise RuntimeError(f"读取渲染图失败 ({rc})")
+    return buf
+
+
 class Fsr:
     def __init__(self):
-        dll = ct.CDLL(str(Path(__file__).with_name("rra_fsr.dll")))
         self.release = dll.release_gpu
         self.scale = dll.upscale
         self.scale.argtypes = [ct.c_wchar_p, ct.c_uint, ct.c_uint, ct.c_void_p,
-                               ct.c_uint, ct.c_uint, ct.c_float]
+                               ct.c_uint, ct.c_uint, ct.c_float, ct.c_int]
         dll.init.argtypes = [ct.c_wchar_p]
         adapter = ct.create_unicode_buffer(128)
         result = dll.init(adapter)
@@ -74,21 +92,21 @@ class Fsr:
         w, h = job["target"]
         self.buf = np.empty((h, w, 4), np.uint8)
 
-    def convert(self, source, dest):
+    def convert(self, source):
         rc = self.scale(str(source), *job["internal"], self.buf.ctypes.data,
-                        *job["target"], job["sharp"])
+                        *job["target"], job["sharp"], job["guard"])
         if rc == -5:
             raise RuntimeError("检测到透明像素，请改用原生模式保留透明度")
         if rc == -3:
             raise RuntimeError("合成输出尺寸与渲染尺寸不一致，请使用原生模式")
         if rc:
             raise RuntimeError(f"FSR 处理失败 ({rc})，检查显存和日志")
-        encode_png(dest, self.buf)
+        return self.buf
 
 
 def configure(scene):
     r = scene.render
-    if r.engine != job["engine"]:
+    if job["action"]!="HYBRID" and r.engine != job["engine"]:
         raise RuntimeError("副本中的渲染引擎与请求不一致")
     r.resolution_percentage = 100
     r.resolution_x, r.resolution_y = job["internal"]
@@ -169,6 +187,23 @@ def main():
     if bpy.app.autoexec_fail:
         raise RuntimeError("工程依赖被禁用的脚本或驱动，请先将相关动画烘焙为关键帧")
     configure(scene)
+    if job["action"] == "HYBRID":
+        update("rendering", phase="双引擎试验")
+        tools.hybrid(scene, job, root, configure, update)
+        count = 1
+        update("complete", last="hybrid.png")
+        return
+    if job["action"] == "PROBE":
+        update("rendering", phase="正在试算")
+        fsr = Fsr() if job["allow_fsr"] else None
+        try:
+            best = tools.probe(scene, job, root, fsr, decode, encode_png, update)
+        finally:
+            if fsr:
+                fsr.release()
+        count = 1
+        update("complete", recommendation=best)
+        return
     fsr = Fsr() if job["mode"] != "NATIVE" else None
     anim = job["animation"]
     first, last, step = job["range"]
@@ -180,10 +215,14 @@ def main():
     else:
         scene.frame_set(first, subframe=job["subframe"])
     scene.render.filepath = str(scratch / ("raw_######" if anim else "still.png"))
+    use_patch = bool(job["patch"] and fsr)
+    temporal = tools.Stabilizer(dll,job["strength"]) if anim and job["stability"] else None
     errors = []
     update("rendering")
     log = root / "frames.csv"
     log.write_text("frame,render_seconds,post_seconds,output_bytes\n", encoding="ascii")
+    metrics = root / "quality.csv"
+    metrics.write_text("frame,history,modified_percent,protected_percent,patch_seconds\n",encoding="ascii")
     previous = time.perf_counter()
 
     def finish(s, *_):
@@ -196,7 +235,7 @@ def main():
             frame = s.frame_current
             if frame != first + step*count:
                 raise RuntimeError(f"帧号与请求不符 ({frame})")
-            raw = Path(s.render.frame_path(frame=frame)) if anim else scratch / "still.png"
+            raw = Path(s.render.frame_path(frame=frame)) if anim and not use_patch else scratch / "still.png"
             dest = root / f"frame_{frame:06d}.png"
             if raw.parent != scratch or not raw.is_file():
                 raise RuntimeError("未找到当前帧的临时 PNG")
@@ -204,13 +243,25 @@ def main():
                 header = f.read(24)
                 if header[:8] != b"\x89PNG\r\n\x1a\n" or list(struct.unpack(">II",header[16:24])) != job["internal"]:
                     raise RuntimeError("合成图尺寸与目标不匹配，已停止输出")
-            if fsr:
+            status, ratio, cover, extra = 'off', 0, 0, 0
+            if fsr or temporal:
+                pixels = fsr.convert(raw) if fsr else decode(raw)
+                if temporal:
+                    cam = s.camera.name if s.camera else ''
+                    marker = any(m.frame == frame and m.camera for m in s.timeline_markers)
+                    pixels, status, ratio = temporal.process(pixels,frame,cam,marker)
+                if use_patch:
+                    before = time.perf_counter()
+                    cover = tools.protect(s,job,scratch,pixels,decode)
+                    extra = time.perf_counter()-before
                 tmp = scratch / "ready.png"
-                fsr.convert(raw, tmp)
+                encode_png(tmp, pixels, alpha=not fsr)
                 tmp.rename(dest)
                 raw.unlink()
             else:
                 raw.rename(dest)
+            with metrics.open('a',encoding='ascii') as f:
+                f.write(f"{frame},{status},{ratio:.4f},{cover:.3f},{extra:.5f}\n")
             count += 1
             now = time.perf_counter()
             with log.open("a", encoding="ascii") as f:
@@ -227,14 +278,26 @@ def main():
             sys.stderr.flush()
             os._exit(3)
 
-    bpy.app.handlers.render_write.append(finish)
+    if not use_patch:
+        bpy.app.handlers.render_write.append(finish)
     try:
-        result = bpy.ops.render.render(animation=anim, write_still=not anim,
-                                       scene=scene.name)
-        if not anim and count == 0 and 'FINISHED' in result:
-            finish(scene)
+        if use_patch:
+            # Never issue nested render calls from Blender's render_write handler.
+            scene.render.filepath = str(scratch / "still.png")
+            for frame in range(first, last+1, step):
+                if anim:
+                    scene.frame_set(frame)
+                result = bpy.ops.render.render(write_still=True, scene=scene.name)
+                if 'FINISHED' not in result:
+                    break
+                finish(scene)
+        else:
+            result = bpy.ops.render.render(animation=anim, write_still=not anim, scene=scene.name)
+            if not anim and count == 0 and 'FINISHED' in result:
+                finish(scene)
     finally:
-        bpy.app.handlers.render_write.remove(finish)
+        if not use_patch:
+            bpy.app.handlers.render_write.remove(finish)
         if fsr:
             fsr.release()
     if 'FINISHED' not in result or count != job["total"]:

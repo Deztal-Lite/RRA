@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "rra_render"
-version = "0.1.0"
+version = "0.2.0"
 name = "RRA Render Accelerator"
 tagline = "Tune Cycles and EEVEE rendering with optional FSR 1 upscaling"
 maintainer = "RRA contributors"
@@ -12,4 +12,3 @@ license = ["SPDX:GPL-3.0-or-later"]
 
 [permissions]
 files = "Save a scene copy, rendered images and logs"
-

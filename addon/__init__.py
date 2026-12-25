@@ -26,6 +26,18 @@ class RRA_Settings(PropertyGroup):
     mode: EnumProperty(name="输出方式", items=_modes, default='NATIVE')
     sharp: FloatProperty(name="自适应锐化", min=0, max=1, default=0.35,
                          description="0 仅放大，1 使用完整 RCAS 锐化，细线较多建议从低值开始")
+    guard: BoolProperty(name="轮廓保护", default=True,
+                        description="遇到高反差轮廓限制锐化，减少细线周围的光晕")
+    stability: BoolProperty(name="动画防闪烁", default=False,
+                             description="只平滑低变化的连续帧。跳帧、切镜或画面突变时重置")
+    strength: FloatProperty(name="稳定强度", default=0.4, min=0.05,max=0.65)
+    subject: PointerProperty(type=bpy.types.Collection, name="主体集合",
+                             description="用于区域误差检查、原生补渲和混合试验，请选择当前场景中的可见集合")
+    patch: BoolProperty(name="主体区域原生补渲", default=False,
+                        description="按集合的相机投影外框另渲一次并羽化叠加，耗时会增加")
+    tolerance: FloatProperty(name="误差上限", min=0.1, max=30, default=4, precision=1,
+                             description="每通道平均绝对误差，量程 0 到 255，轮廓误差上限为此值的两倍")
+    advanced: BoolProperty(name="画质试算与混合试验",default=False)
     ee_samples: IntProperty(name="渲染采样", min=1, max=4096, default=16)
     tune: BoolProperty(name="调整光追与快速全局光照", default=False,
                        description="开启屏幕空间光追、光追降噪和快速全局光照。关闭时沿用工程设置")
@@ -56,7 +68,7 @@ def frames(s, anim):
     return (s.frame_start, s.frame_end, s.frame_step)
 
 
-def plan(s, anim):
+def plan(s, anim, action='RENDER'):
     r, p = s.render, s.rra
     if r.engine not in {'CYCLES', 'BLENDER_EEVEE'}:
         raise ValueError("请先选择 EEVEE 或 Cycles")
@@ -66,18 +78,36 @@ def plan(s, anim):
         raise ValueError("暂不支持渲染区域或多视图，请先关闭")
     if r.use_sequencer and s.sequence_editor and len(s.sequence_editor.strips):
         raise ValueError("请先关闭后期处理中的序列编辑器，避免遗漏剪辑")
-    if p.mode != 'NATIVE':
+    if action != 'RENDER' and anim:
+        raise ValueError("试算和混合试验只支持单帧")
+    if action == 'HYBRID' and r.film_transparent:
+        raise ValueError("混合试验需要不透明环境")
+    if action != 'HYBRID' and (p.patch and (p.mode!='NATIVE' or action=='PROBE')):
+        if r.use_compositing and s.compositing_node_group:
+            raise ValueError("区域补渲与合成节点不兼容，请关闭补渲或合成")
+    if (action=='HYBRID' or (p.patch and (p.mode!='NATIVE' or action=='PROBE'))) and not p.subject:
+        raise ValueError("请指定主体集合")
+    if (anim and p.stability or action=='PROBE') and s.display_settings.display_device!='sRGB':
+        raise ValueError("画质试算与防闪烁需要 sRGB 显示设备")
+    if action=='RENDER' and p.mode != 'NATIVE':
         if r.film_transparent:
             raise ValueError("透明胶片请使用原生模式")
         if s.display_settings.display_device != 'sRGB':
             raise ValueError("FSR 1 仅支持 sRGB 显示设备，请使用原生模式")
     target, internal = sizes(s)
+    if action!='RENDER':
+        internal = target.copy()
     if min(internal) < 4 or max(target) > 8192:
         raise ValueError("内部宽高至少 4 像素，输出宽高最多 8192 像素")
     first, last, step = frames(s, anim)
     if first > last:
         raise ValueError("帧范围无效")
-    opts = {key:getattr(p,key) for key in RRA_Settings.__annotations__ if key != "path"}
+    opts = {key:getattr(p,key) for key in RRA_Settings.__annotations__ if key not in {"path","subject","advanced"}}
+    opts['subject'] = p.subject.name if p.subject else ""
+    opts['action'] = action
+    opts['allow_fsr'] = not r.film_transparent
+    if action!='RENDER':
+        opts['mode']='NATIVE' 
     return dict(opts, scene=s.name, engine=r.engine, target=target, internal=internal,
                 animation=anim, range=[first,last,step], subframe=s.frame_subframe,
                 total=len(range(first,last+1,step)))
@@ -102,6 +132,7 @@ class Task:
     def __init__(self, folder, options):
         self.root = folder
         self.options = options
+        self.project = bpy.data.filepath
         self.scratch = folder / '_temp'
         self.scratch.mkdir()
         self.process = None
@@ -127,7 +158,7 @@ class Task:
         # Only remove files generated inside this task's unique scratch folder.
         try:
             for f in self.scratch.iterdir():
-                if f.name in {'scene.blend','still.png','ready.png'} or (
+                if f.name in {'scene.blend','still.png','ready.png','patch.png'} or (
                         f.suffix == '.png' and f.stem.startswith('raw_') and
                         f.stem[4:].lstrip('-').isdigit()):
                     f.unlink(missing_ok=True)
@@ -195,6 +226,8 @@ class RRA_OT_render(Operator):
     bl_label = "RRA 后台渲染"
     bl_description = "渲染临时工程副本，另存为 8 位 PNG。需要先保存外部贴图并烘焙模拟"
     animation: BoolProperty(default=False)
+    action: EnumProperty(items=[('RENDER','出图',''),('PROBE','画质试算',''),
+                                ('HYBRID','混合单帧','')], default='RENDER')
 
     @classmethod
     def poll(cls, context):
@@ -205,7 +238,7 @@ class RRA_OT_render(Operator):
         task = None
         try:
             s = context.scene
-            options = plan(s, self.animation)
+            options = plan(s, self.animation, self.action)
             path = s.rra.path.strip()
             if not path or (path.startswith('//') and not bpy.data.filepath):
                 raise ValueError("请指定绝对输出目录或先保存工程")
@@ -227,6 +260,33 @@ class RRA_OT_render(Operator):
             bpy.app.timers.register(poll_job, first_interval=0.3, persistent=True)
         redraw()
         self.report({'INFO'}, "后台任务已启动，进度见渲染属性中的 RRA 面板")
+        return {'FINISHED'}
+
+
+class RRA_OT_apply(Operator):
+    bl_idname = 'rra.apply_recommendation'
+    bl_label = "采用建议参数"
+    bl_description = "只修改 RRA 的采样与输出方式，保留工程本身的渲染设置"
+    bl_options = {'UNDO'}
+
+    def execute(self,context):
+        s = context.scene
+        best = _status.get('recommendation')
+        if _active or not best or not _last:
+            return {'CANCELLED'}
+        try:
+            if _last.project != bpy.data.filepath or plan(s,False,'PROBE') != _last.options:
+                raise ValueError("场景、帧号或参数已变化，请重新试算")
+        except ValueError as exc:
+            self.report({'ERROR'},str(exc))
+            return {'CANCELLED'}
+        p = s.rra
+        p.mode = best['mode']
+        if s.render.engine == 'CYCLES':
+            p.cycles_samples = best['samples']
+        else:
+            p.ee_samples = best['samples']
+        self.report({'INFO'}, "已更新 RRA 参数")
         return {'FINISHED'}
 
 
@@ -269,6 +329,7 @@ class RRA_PT_panel(Panel):
             total = _last.options["total"]
             if _active:
                 title = "正在加载副本" if not _status.get('samples') else "正在渲染"
+                title = _status.get('phase', title)
                 job.progress(factor=min(1.0, done / total), text=f"{title}   {done} / {total}")
                 job.operator("rra.cancel",icon='CANCEL')
             else:
@@ -279,6 +340,15 @@ class RRA_PT_panel(Panel):
                     msg = _status.get('error','请查看输出目录中的 render.log')
                     for i in range(0,min(len(msg),140),20):
                         job.label(text=msg[i:i+20])
+                if _status.get('state')=='complete' and _last.options['action']=='PROBE':
+                    q = _status.get('recommendation')
+                    if q:
+                        label=dict((k,v) for k,v,_ in _modes)[q['mode']]
+                        job.label(text=f"{label} · {q['samples']} 采样")
+                        job.label(text=f"试算 {q['seconds']:.2f} 秒 · 误差 {q['mean']:.2f}")
+                        job.operator("rra.apply_recommendation",icon='CHECKMARK')
+                    else:
+                        job.label(text="无达标方案，建议提高采样")
                 if _status.get('cleanup'):
                     job.label(text="临时目录未清空，请检查 _temp",icon='ERROR')
             job.operator("rra.open_folder",icon='FILE_FOLDER')
@@ -314,9 +384,20 @@ class RRA_PT_panel(Panel):
         box.prop(p,'mode', text="")
         if p.mode != 'NATIVE':
             box.prop(p,'sharp',slider=True)
+            box.prop(p,'guard')
         target, inside = sizes(s)
         box.label(text=f"{inside[0]} × {inside[1]}   →   {target[0]} × {target[1]}")
         box.label(text="PNG · 8 位 · "+("RGBA" if p.mode=='NATIVE' else "RGB · 仅不透明画面"))
+        options=layout.column(align=True)
+        options.prop(p,'stability')
+        if p.stability:
+            options.prop(p,'strength',slider=True)
+            if s.frame_step!=1:
+                options.label(text="步长不为 1，不混合历史帧",icon='INFO')
+        if p.mode!='NATIVE' or p.advanced:
+            options.prop(p,'patch')
+            if p.patch or p.advanced:
+                options.prop(p,'subject',text='主体')
         layout.label(text='输出目录',icon='FILE_FOLDER')
         layout.prop(p,'path',text="")
         start, end, step = frames(s, True)
@@ -326,6 +407,25 @@ class RRA_PT_panel(Panel):
         row.operator("rra.render",text="当前帧",icon='RENDER_STILL').animation=False
         row.operator("rra.render",text="动画",icon='RENDER_ANIMATION').animation=True
         layout.label(text="使用副本，模拟请先烘焙", icon='INFO')
+        extras = layout.box()
+        extras.prop(p,'advanced',icon='TRIA_DOWN' if p.advanced else 'TRIA_RIGHT',emboss=False)
+        if p.advanced:
+            extras.prop(p,'tolerance')
+            extras.label(text="当前帧 · 最多渲染 5 组")
+            extras.operator("rra.render",text="试算并推荐",icon='VIEWZOOM').action='PROBE'
+            extras.separator()
+            extras.label(text="EEVEE 主体 + Cycles 环境")
+            extras.label(text="原生单帧 · 跳过合成节点")
+            if eng=='CYCLES':
+                extras.prop(p,'ee_samples',text="EEVEE 采样")
+            else:
+                extras.prop(p,'cycles_samples',text="Cycles 采样")
+                extras.prop(p,'hip')
+            row=extras.row()
+            row.enabled=bool(p.subject)
+            row.operator("rra.render",text="混合渲染试验",icon='RENDERLAYERS').action='HYBRID'
+            if not p.subject:
+                extras.label(text="先在上方选择主体集合",icon='INFO')
         if not bpy.data.filepath and p.path.startswith('//'):
             layout.label(text="请先保存或选绝对路径", icon='ERROR')
         if p.mode != 'NATIVE' and s.render.film_transparent:
@@ -342,7 +442,7 @@ class RRA_PT_sidebar(Panel):
         RRA_PT_panel.draw(self, context)
 
 
-_classes = (RRA_Settings, RRA_OT_render, RRA_OT_cancel, RRA_OT_open, RRA_PT_panel, RRA_PT_sidebar)
+_classes = (RRA_Settings, RRA_OT_render, RRA_OT_apply, RRA_OT_cancel, RRA_OT_open, RRA_PT_panel, RRA_PT_sidebar)
 
 
 def register():
