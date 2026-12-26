@@ -1,43 +1,45 @@
-# RRA Render Accelerator · 0.2.0
+# RRA Render Accelerator · 0.3.0
 
-[简体中文](README.md) · [Download v0.2.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.2.0) · [v0.1.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.1.0)
+[简体中文](README.md) · [Download v0.3.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.3.0) · [v0.2.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.2.0) · [v0.1.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.1.0)
 
-RRA is a Blender extension for tuning EEVEE and Cycles renders, with optional AMD FidelityFX Super Resolution 1 (FSR 1) spatial upscaling through Direct3D 11. It preserves the selected render engine and materials for ordinary rendering, runs a separate background Blender process, and keeps regular F12 renders unchanged.
+RRA is a Blender extension that tunes EEVEE and Cycles rendering, with optional AMD FidelityFX Super Resolution 1 (FSR 1) spatial upscaling through Direct3D 11. Hybrid rendering combines native-resolution EEVEE subjects with Cycles lighting and environments, processing materials only in a temporary scene copy. Normal F12 rendering remains unchanged.
 
-**Requirements:** Windows x64, Blender 5.1 or newer (tested with 5.1.1 and Radeon RX 7700 XT). The interface is in Simplified Chinese. Cycles HIP mode requires an available AMD HIP device; CPU mode is also available.
+**Requirements:** Windows x64, Blender 5.1 or newer. Tested with Blender 5.1.1 and Radeon RX 7700 XT. The interface is in Simplified Chinese. Cycles HIP mode requires a compatible AMD HIP device; CPU mode is also available.
 
 ![RRA panels](panels.png)
 
 ## Install and use
 
-1. Download rra_render-0.2.0.zip from Releases. In Blender, go to Edit → Preferences → Get Extensions → Install from Disk and select the ZIP without extracting it.
-2. Open a scene and select RRA in the 3D View sidebar (N) or Render Properties. Use an absolute output path if the scene is unsaved.
-3. Start with Native (原生) and render the current frame (当前帧). Check the output PNG. Test a short range before rendering an animation.
+1. Download `rra_render-0.3.0.zip` from Releases. In Blender, go to Edit → Preferences → Get Extensions → Install from Disk and select the ZIP without extracting it.
+2. Open a scene and select RRA in the 3D View sidebar (N) or Render Properties. Start with Native (原生) and Current Frame (当前帧). Use an absolute output path for an unsaved scene.
+3. For hybrid rendering, open the Hybrid Render (混合渲染) panel. Choose a subject collection or the current selection/armature, check the layer assignment, and render a hybrid single frame first. Test a short moving range before rendering an animation.
 
-## What's new in 0.2.0
+## What's new in 0.3.0
 
-- **Animation deflicker:** optional post-processing for consecutive sRGB frames, preserving strong edges and transparent pixels. It is off by default; resets on cuts, camera changes or frame gaps. This is not motion-vector reconstruction or frame generation.
-- **Edge protection:** enabled by default in FSR mode; reduces sharpening and overshoot near high-contrast outlines.
-- **Native subject-region patch:** choose a collection to re-render its projected region at native resolution, then feather the patch over the upscaled image. Adds render cost; does not support compositing nodes or panoramic cameras.
-- **Quality probe and recommendation:** compare a high-sample native reference with up to four candidate single frames. Review output and measurements before applying the recommended RRA settings.
-- **Experimental hybrid render:** render a native-resolution single frame with a Cycles environment and an EEVEE subject, producing two half-float EXRs and a composited PNG. Requires an opaque environment and separate subject collection; bypasses the original compositor/Freestyle and does not use FSR, deflicker or region patch.
+- **Hybrid animation:** render native-resolution EEVEE subjects and Cycles environments across a frame range, with synchronized camera and poses. Optional EXR layer exports are available.
+- **Flexible subject selection:** select a collection or an armature/objects; optionally follow bound meshes and children. A foreground collection can preserve transparent occluders.
+- **Environment FSR:** optional FSR 1 on the Cycles environment in scene-linear color, keeping the subject at native resolution. The contact-area enhancement is optional and may increase render time.
+- **Environment reuse:** conservatively reuse a verified static environment inside a job; motion, cuts, frame gaps, deforming geometry and dynamic dependencies can invalidate or disable reuse.
+- Retains the previous edge protection, optional final-PNG deflicker, native subject-region patch (single-engine FSR) and single-frame quality probe.
 
-Try the original [Studio.blend](examples/Studio.blend) example, with the 01 · Pilot collection already selected. Expand the quality/hybrid controls and start the experimental hybrid render.
+Open [Motion.blend](examples/Motion.blend), where 01 · Pilot is selected. Check the layers, render a hybrid single frame, then try Hybrid Animation. See the [detailed guide and benchmark data (Chinese)](P1.5.md) or [watch the 72-frame sample](examples/Motion.mp4).
 
-![Hybrid rendering example](examples/Hybrid.png)
+![Hybrid animation example](examples/Motion.png)
 
-[Pure EEVEE comparison](examples/EEVEE.png) · [Detail comparison](examples/Detail.png) · [Experiment notes (Chinese)](P1.md)
+![Hybrid render panel](hybrid_panel.png)
 
-## Rendering and limitations
+## Performance and limitations
 
-Native mode outputs RGBA PNG; FSR mode only accepts opaque sRGB images and produces RGB PNG. FSR quality/balanced/preview modes use approximately 77%/67%/50% of target width and height. Short jobs may be slower because of background process startup. Single-frame probes do not measure temporal stability; the hybrid path adds rendering cost and is not a universal accelerator. Complex transparent foregrounds, motion blur, volumes and other complex scenes are not fully verified. No video encoding, multilayer EXR output for normal jobs, automatic resume, material conversion, multiview or active video sequencer support. Test your own scenes first.
+Original 1280 × 720 tests on the RX 7700 XT: eight moving frames took 14.35 s with a native environment and 12.97 s with Balanced FSR; eight frozen frames took 12.36 s without reuse and 6.01 s with reuse (seven hits). The full 72-frame moving shot took 93.79 s with no environment reuse. These are one-machine, one-run comparisons, not a promise of equivalent quality or speed in other scenes. See [benchmark CSV](qa/hybrid_bench.csv) and [motion frame CSV](qa/motion_frames.csv).
+
+Single-engine Native mode outputs RGBA PNG. Single-engine FSR accepts opaque sRGB and produces RGB PNG; Quality/Balanced/Preview use approximately 77%/67%/50% of target width and height. FSR 1 is spatial upscaling, not frame generation. Hybrid mode requires an opaque environment, composites in scene-linear space and bypasses the original compositor, Freestyle, video sequencer and multiview. Complex transparency, refraction, hair, volumes, simulations and external dependencies need scene-specific testing. The environment cache may need to be disabled for custom dependencies; a moving subject can change reflections and shadows. Hybrid animation outputs PNG sequences, optionally separate EXR layers; no built-in video encoding or automatic resume. A temporary background scene may require extra system/GPU memory and disk space.
 
 ## Build and test
 
-The source includes the Python extension, C++ and HLSL, AMD FSR 1 headers with original notices, a prebuilt Windows x64 DLL, example scene, images and QA scripts. Install Visual Studio Build Tools (C++ x64) and a Windows SDK with fxc, then run build.cmd. Blender's extension CLI can validate and package the addon directory. See the Chinese README for exact commands and benchmark details.
+The matching source includes Python, C++/HLSL, AMD FSR 1 headers, a prebuilt Windows x64 DLL, original examples and QA scripts. Install Visual Studio Build Tools (C++ x64) and a Windows SDK with fxc, then run `build.cmd`. Use Blender's extension CLI to validate and package `addon/`. See the Chinese README for commands and test setup.
 
-For this release the original ZIP was validated and installed in an isolated Blender 5.1.1 profile. Five QA scripts passed on a Radeon RX 7700 XT (smoke.py, assets.py, p1.py, temporal.py, studio.py), including native/FSR rendering, animation, cancellation, alpha and relative assets, hybrid occlusion, region patching, probe recommendations and temporal resets. Other GPUs and scenes are not independently verified.
+For this release, the original ZIP was validated and installed in an isolated Blender 5.1.1 profile. All ten QA scripts passed on the RX 7700 XT, including the full 72-frame hybrid animation and four environment benchmark cases (seven cache hits for the eight frozen frames). Other GPUs and scenes have not been independently verified.
 
 ## License
 
-RRA's own code: [GPL-3.0-or-later](LICENSE). AMD FSR 1 headers retain their original MIT notices; see [AMD-NOTICE.txt](addon/AMD-NOTICE.txt). This is an independent Blender extension, not an official AMD or Blender product.
+RRA's own code: [GPL-3.0-or-later](LICENSE). AMD FSR 1 headers retain the original MIT notices; see [AMD-NOTICE.txt](addon/AMD-NOTICE.txt). This is an independent Blender extension, not an official AMD or Blender product.

@@ -1,29 +1,32 @@
-# RRA 渲染加速 · 0.2.0
+# RRA 渲染加速 · 0.3.0
 
-[English](README.en.md) · [下载 v0.2.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.2.0) · [v0.1.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.1.0)
+[English](README.en.md) · [下载 v0.3.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.3.0) · [v0.2.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.2.0) · [v0.1.0](https://github.com/Deztal-Lite/RRA/releases/tag/v0.1.0)
 
-Windows x64 · Blender 5.1 · 在 Blender 5.1.1 与 Radeon RX 7700 XT 上测试。使用当前场景选择的 EEVEE 或 Cycles，不转换材质。
+Windows x64 · Blender 5.1 · 在 Blender 5.1.1 与 Radeon RX 7700 XT 上测试。支持单引擎和双引擎混合渲染。混合模式只在临时副本中处理材质。
 
 ## 安装与第一次出图
 
-1. 在 Blender 的「编辑 → 偏好设置 → 获取扩展」中打开右上角菜单，选择「从磁盘安装」，直接选 `rra_render-0.2.0.zip`，保持启用。无需解压，也无需安装 Python 依赖。
+1. 在 Blender 的「编辑 → 偏好设置 → 获取扩展」中打开右上角菜单，选择「从磁盘安装」，直接选 `rra_render-0.3.0.zip`，保持启用。无需解压，也无需安装 Python 依赖。
 2. 打开工程，在 3D 视图中按 N 选择 **RRA**，或到渲染属性下方展开「RRA · 渲染加速」。确认相机、当前引擎、工程的输出分辨率与百分比。
 3. 初次先选「原生」，点「当前帧」。未保存的工程请选择绝对输出目录。默认 `//RRA/` 位于已保存工程旁边。任务完成后点「打开本次输出目录」检查 PNG。普通 F12 仍由 Blender 处理，不应用 RRA 设置。
 4. 试动画时可先设置一小段预览范围。启用预览范围时按它渲染，否则按工程起止帧渲染。两者均使用工程帧步长。「停止任务」仅终止这个渲染子进程，保留已经写完的图。建议等任务结束或主动停止后再退出 Blender。
 
-![左侧为 EEVEE，中间为 Cycles，右侧为渲染完成状态](panels.png)
+## 0.3 混合渲染
 
-## 0.2 新功能与样片
+[详细指南和实测数据](P1.5.md) · [可运行的 72 帧工程](examples/Motion.blend) · [播放动画](examples/Motion.mp4)
 
-打开 [Studio.blend](examples/Studio.blend)，在 3D 视图按 N 选择 RRA。示例已选中主体集合 **01 · Pilot**。展开「画质试算与混合试验」，点击「混合渲染试验」。场景含 48 帧相机运动，可切换到其他帧再试。普通「动画」按钮仍使用当前单引擎。
+打开 Motion.blend 后，进入 RRA 的「混合渲染」。主体已设为 **01 · Pilot**。点击「检查分层」，再点击「混合单帧」或「混合动画」。自己的工程可以使用集合或当前选择的骨架。透明遮挡物可指定为原生前景。两种引擎的采样选项在「采样与光照」。所有模式都使用场景副本。
 
-[查看混合单帧](examples/Hybrid.png) · [查看同机位纯 EEVEE](examples/EEVEE.png) · [试验记录与局限](P1.md)
+![混合动画示例](examples/Motion.png)
+
+## 单引擎画质工具
+
+[早期单帧试验记录](P1.md) · [原始摄影棚](examples/Studio.blend)
 
 - **动画防闪烁**　可用于原生和 FSR 动画，默认关闭。建议先试 0.4，比较静止暗部、转头和运动边缘。需要连续帧和 sRGB 显示。每帧处理比例与重置原因在 quality.csv。
 - **轮廓保护**　FSR 模式默认开启。在高反差线条附近减少 RCAS 锐化和过冲。对已消失的纹理没有恢复作用。
 - **主体区域原生补渲**　使用 FSR 时勾选，再选一个尽量紧凑的集合。按每一帧的投影边界补渲一块原生分辨率画面，包含区域内的环境物体，边缘羽化。该区域在防闪烁之后覆盖，未应用历史平滑。会增加时间，暂不支持合成节点和全景相机。
 - **试算并推荐**　生成高采样原生参考图与最多四张候选图。检查 quality.csv 或 quality.json 和 PNG 后再点「采用建议参数」。只更新 RRA 采样与输出方式。相机、内容或材质变更后应重新试算。选择主体集合会同时检查该区域，集合投影在画外则只检查整图。
-- **混合渲染试验**　当前帧原生分辨率，要求不透明环境及独立主体集合。跳过原合成器和 Freestyle，另存环境、主体两份半精度 EXR 和一份合成 PNG。试验不使用 FSR、动画防闪烁和区域补渲。
 
 ## 选择起始参数
 
@@ -32,7 +35,7 @@ Windows x64 · Blender 5.1 · 在 Blender 5.1.1 与 Radeon RX 7700 XT 上测试�
 - **风格化画面**　先对比原生 8、16 采样和 FSR 质量档。优先观察头发细线、眼睛高光、描边及移动的地面倒影。过锐时降低锐化强度，缺失的细线应优先提高内部分辨率。使用仅限 EEVEE 的 Shader to RGB 材质时请保留原引擎。
 - **FSR 1**　先用较小尺寸渲染，再用 Direct3D 11 执行 AMD EASU 边缘放大与 RCAS 自适应锐化。质量、均衡、预览档分别约按目标宽高的 77%、67%、50% 渲染。强度 0 只做放大，1 为最大锐化。FSR 1 每帧独立运行。可选的防闪烁在放大后处理，不生成中间帧。
 
-## 数据和限制
+## 单引擎数据和限制
 
 每个任务都创建唯一目录。插件将当前工程另存临时副本，重映射相对路径，调用本机 Blender 后台渲染。普通完成和面板取消会清理副本。关闭编辑器、强制结束进程或磁盘故障可能留下 `_temp` 文件夹。后台进程需要额外内存、显存和临时空间，短任务的启动开销可能高于节省的时间。
 
@@ -61,13 +64,13 @@ Windows x64 · Blender 5.1 · 在 Blender 5.1.1 与 Radeon RX 7700 XT 上测试�
 
 ```powershell
 .\build.cmd
-$blender = 'C:\Program Files\Blender Foundation\Blender 5.1\blender.exe'
+$blender = 'D:\Blender Foundation\Blender 5.1\blender.exe'
 & $blender -b --factory-startup --command extension validate addon
 & $blender -b --factory-startup --command extension build --source-dir addon --output-dir .
-& $blender -b --factory-startup --command extension validate rra_render-0.2.0.zip
+& $blender -b --factory-startup --command extension validate rra_render-0.3.0.zip
 ```
 
-测试脚本在独立的 Blender 出厂配置下运行，要求已将 ZIP 安装并启用在 user_default 仓库。以下示例在当前 PowerShell 会话中设置临时配置目录，建议在新窗口执行。这些脚本只操作新建测试场景。
+测试脚本在独立的 Blender 出厂配置下运行，要求已将 ZIP 安装并启用在 user_default 仓库。以下示例在当前 PowerShell 会话中设置临时配置目录，建议在新窗口执行。下面的脚本在新建测试场景或示例副本中运行。最后两项为较长的完整动画与对照测试。
 
 ```powershell
 $qa = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
@@ -75,12 +78,17 @@ $env:BLENDER_USER_RESOURCES = $qa
 $env:BLENDER_USER_CONFIG = Join-Path $qa config
 $env:BLENDER_USER_EXTENSIONS = Join-Path $qa extensions
 New-Item -ItemType Directory -Path $env:BLENDER_USER_CONFIG,$env:BLENDER_USER_EXTENSIONS -Force
-& $blender -b --factory-startup --command extension install-file -r user_default -e "$pwd\rra_render-0.2.0.zip"
+& $blender -b --factory-startup --command extension install-file -r user_default -e "$pwd\rra_render-0.3.0.zip"
 & $blender -b --python-exit-code 1 -P qa\smoke.py -- $qa
 & $blender -b --python-exit-code 1 -P qa\assets.py -- $qa
 & $blender -b --python-exit-code 1 -P qa\p1.py -- $qa
 & $blender -b --python-exit-code 1 -P qa\temporal.py
+& $blender -b --python-exit-code 1 -P qa\linear.py
+& $blender -b --python-exit-code 1 -P qa\hybrid.py -- $qa
+& $blender -b --python-exit-code 1 -P qa\rig.py -- $qa
 & $blender -b --python-exit-code 1 -P qa\studio.py -- $qa
+& $blender -b --disable-autoexec "$qa\Studio.blend" --python-exit-code 1 -P qa\motion.py -- $qa
+& $blender -b --disable-autoexec "$qa\Motion.blend" --python-exit-code 1 -P qa\hybrid_bench.py -- $qa
 ```
 
 ## 许可与资料

@@ -1,8 +1,8 @@
 schema_version = "1.0.0"
 id = "rra_render"
-version = "0.2.0"
+version = "0.3.0"
 name = "RRA Render Accelerator"
-tagline = "Tune Cycles and EEVEE rendering with optional FSR 1 upscaling"
+tagline = "Combine EEVEE subjects and Cycles lighting with optional FSR 1"
 maintainer = "RRA contributors"
 type = "add-on"
 tags = ["Render"]

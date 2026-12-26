@@ -72,23 +72,20 @@ API decode(const wchar_t* path,unsigned w,unsigned h,BYTE* in){
  return 0;
 }
 
-static int process(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,unsigned W,unsigned H,float sharp,int protect){
- if(!config || !path || !out || w<1 || h<1 || W<w || H<h || W>8192 || H>8192) return -2;
- std::vector<BYTE> pixels(w*h*4);
- BYTE *in=pixels.data();
- int err=decode(path,w,h,in);
- if(err) return err;
- for(size_t k=3;k<pixels.size();k+=4) if(in[k]!=255) return -5;
- float cb[4]={sharp,float(protect),0,0};
+// HDR surfaces remain floating point throughout both passes.
+static int dispatch(const void* in,unsigned w,unsigned h,BYTE* out,unsigned W,unsigned H,float sharp,int protect,bool hdr){
+ const UINT bpp=hdr?16:4;
+ const auto format=hdr?DXGI_FORMAT_R32G32B32A32_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM;
+ float cb[4]={sharp,float(protect),hdr?1.f:0.f,0};
  c->UpdateSubresource(config.Get(),0,nullptr,cb,0,0);
 
- D3D11_TEXTURE2D_DESC t={};t.Width=w;t.Height=h;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
- D3D11_SUBRESOURCE_DATA raw={in,w*4,0};
+ D3D11_TEXTURE2D_DESC t={};t.Width=w;t.Height=h;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;t.Format=format;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+ D3D11_SUBRESOURCE_DATA raw={in,w*bpp,0};
  ComPtr<ID3D11Texture2D> a,b,f,stage;
  CHK(d->CreateTexture2D(&t,&raw,&a))
- t.Width=W;t.Height=H;t.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;t.BindFlags|=D3D11_BIND_UNORDERED_ACCESS;
+ t.Width=W;t.Height=H;t.Format=hdr?format:DXGI_FORMAT_R16G16B16A16_FLOAT;t.BindFlags|=D3D11_BIND_UNORDERED_ACCESS;
  CHK(d->CreateTexture2D(&t,nullptr,&b))
- t.Format=DXGI_FORMAT_R8G8B8A8_UNORM;t.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
+ t.Format=format;t.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
  CHK(d->CreateTexture2D(&t,nullptr,&f))
  t.Usage=D3D11_USAGE_STAGING;t.BindFlags=0;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
  CHK(d->CreateTexture2D(&t,nullptr,&stage))
@@ -104,9 +101,25 @@ static int process(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,
  }
  c->CopyResource(stage.Get(),f.Get());D3D11_MAPPED_SUBRESOURCE m;
  CHK(c->Map(stage.Get(),0,D3D11_MAP_READ,0,&m))
- for(unsigned y=0;y<H;y++)memcpy(out+y*W*4,((unsigned char*)m.pData)+y*m.RowPitch,W*4);
+ for(unsigned y=0;y<H;y++)memcpy(out+y*W*bpp,((unsigned char*)m.pData)+size_t(y)*m.RowPitch,W*bpp);
  c->Unmap(stage.Get(),0);
  return 0;
+}
+
+static int process(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,unsigned W,unsigned H,float sharp,int protect){
+ if(!config || !path || !out || w<1 || h<1 || W<w || H<h || W>8192 || H>8192) return -2;
+ std::vector<BYTE> pixels(w*h*4);
+ BYTE *in=pixels.data();
+ int err=decode(path,w,h,in);
+ if(err) return err;
+ for(size_t k=3;k<pixels.size();k+=4) if(in[k]!=255) return -5;
+ return dispatch(in,w,h,out,W,H,sharp,protect,false);
+}
+
+API upscale_linear(const float* pixels,unsigned w,unsigned h,float* out,unsigned W,unsigned H,float sharp,int protect){
+ if(!config || !pixels || !out || w<1 || h<1 || W<w || H<h || W>8192 || H>8192) return -2;
+ try {return dispatch(pixels,w,h,reinterpret_cast<BYTE*>(out),W,H,sharp,protect,true);}
+ catch(...) {return -4;}
 }
 
 API upscale(const wchar_t* path,unsigned w,unsigned h,unsigned char* out,unsigned W,unsigned H,float sharp,int protect){

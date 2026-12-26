@@ -90,7 +90,8 @@ class Fsr:
             raise RuntimeError(f"FSR 显卡初始化失败 ({result})，可改用原生模式")
         info["fsr_device"] = adapter.value
         w, h = job["target"]
-        self.buf = np.empty((h, w, 4), np.uint8)
+        if job['action'] != 'HYBRID':
+            self.buf = np.empty((h, w, 4), np.uint8)
 
     def convert(self, source):
         rc = self.scale(str(source), *job["internal"], self.buf.ctypes.data,
@@ -186,13 +187,25 @@ def main():
     update("loading")
     if bpy.app.autoexec_fail:
         raise RuntimeError("工程依赖被禁用的脚本或驱动，请先将相关动画烘焙为关键帧")
-    configure(scene)
     if job["action"] == "HYBRID":
-        update("rendering", phase="双引擎试验")
-        tools.hybrid(scene, job, root, configure, update)
-        count = 1
-        update("complete", last="hybrid.png")
+        spec = importlib.util.spec_from_file_location("rra_hybrid",Path(__file__).with_name("hybrid.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        def progress(phase, completed, **extra):
+            global count
+            count = completed
+            update("rendering",phase=phase,**extra)
+        fsr = Fsr() if job["mode"] != "NATIVE" else None
+        try:
+            module.run(scene,job,root,configure,progress,tools,dll,decode,encode_png)
+        finally:
+            if fsr:
+                fsr.release()
+        if count != job['total']:
+            raise RuntimeError('混合动画帧数不符')
+        update("complete",phase="完成")
         return
+    configure(scene)
     if job["action"] == "PROBE":
         update("rendering", phase="正在试算")
         fsr = Fsr() if job["allow_fsr"] else None
