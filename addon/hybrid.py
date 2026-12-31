@@ -308,7 +308,7 @@ def write_image(result,buf,scene,path,exr=False):
     result.save_render(str(path),scene=scene)
 
 
-def run(scene,job,root,configure,progress,tools,dll,decode,encode):
+def run(scene,job,root,configure,progress,tools,dll,decode,encode,sequence,outputs,allocation):
     scratch=root/'_temp'
     anim=job['animation']
     first,last,step=job['range']
@@ -338,30 +338,40 @@ def run(scene,job,root,configure,progress,tools,dll,decode,encode):
         sc.render.use_freestyle=False
         sc.render.use_border=False
         sc.render.resolution_x,sc.render.resolution_y=job['target']
+    method=tools.temporal_method(scene,job)
+    vector=method=='vector'
+    progress('准备时序通道',0,temporal=method)
+    if vector:
+        env_file=tools.motion_pass(scene,scratch,'Env')
+        actor_file=tools.motion_pass(ee,scratch,'Actor')
     policy=cache_policy(scene,job)
-    # Bound the extra float plates to 160 MiB, even for a long animation.
-    batch=max(1,min(8,(160*1024*1024)//(16*w*h))) if anim and job['reuse'] else 1
+    if policy == 'eligible' and not allocation['env_cache']:
+        policy = 'compact' if job['compact'] else 'no_cache'
+    batch = allocation['batch']
     report=dict(batch=batch,**layers,materials=materials,cache_policy=policy,environment_size=size,
                 subject_size=job['target'],environment_samples=scene.cycles.samples,
                 subject_samples=ee.eevee.taa_render_samples)
     (root/'layers.json').write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding='utf8')
     keep=not anim or job['keep_layers']
-    directory=root/'layers' if anim else root
+    directory=outputs.folder/'layers' if anim else root
     if keep:
         directory.mkdir(exist_ok=True)
     result=bpy.data.images.new('RRA Linear',width=w,height=h,alpha=True,float_buffer=True)
     result.alpha_mode='PREMUL'
     temporal=tools.Stabilizer(dll,job['strength']) if anim and job['stability'] else None
+    if vector:
+        temporal=tools.Reproject(dll,job,root)
     hits=0
     cached=None
     old_key=None
+    flow=None
     history='off'
+    completed=warmups=segments=0
     with (root/'frames.csv').open('w',encoding='ascii',newline='') as log:
         writer=csv.writer(log)
         writer.writerow(['frame','cache','environment_seconds','contact_seconds','contact_percent',
                          'subject_seconds','post_seconds','subject_percent','fractional_alpha_percent',
                          'history','modified_percent','frame_seconds','output_bytes'])
-        sequence=range(first,last+1,step)
         for offset in range(0,len(sequence),batch):
             bpy.context.window.scene=scene
             plates=[]
@@ -374,49 +384,64 @@ def run(scene,job,root,configure,progress,tools,dll,decode,encode):
                     raise RuntimeError(f"第 {frame} 帧没有可用相机")
                 cut=any(m.frame==frame and m.camera for m in scene.timeline_markers)
                 key=lighting_key(scene) if policy=='eligible' else None
-                hit=key is not None and cached is not None and old_key==key and not cut and step==1
+                gap=index>0 and sequence[index-1]+1 != frame
+                hit=key is not None and cached is not None and old_key==key and not cut and not gap
                 state=policy if key is None else ('hit' if hit else 'cold' if not index else
-                                                 'cut' if cut else 'gap' if step!=1 else 'changed')
+                                                 'cut' if cut else 'gap' if gap else 'changed')
                 t0=time.perf_counter()
                 if hit:
                     hits+=1
                     base=cached
+                    if vector:
+                        # A stationary plate following a move no longer has the old motion.
+                        flow=flow.copy()
+                        flow[:,:,:2]=0
                     t1=t2=t0
                     contact=0
                 else:
-                    progress(f"第 {frame} 帧 · 环境",offset,hits=hits,proxies=proxies,samples=scene.cycles.samples)
-                    cached=None
+                    phase='恢复历史' if frame in outputs.warmup else '环境'
+                    progress(f"第 {frame} 帧 · {phase}",completed,hits=hits,proxies=proxies,samples=scene.cycles.samples)
+                    cached=flow=None
                     # Only hide from camera rays. Preserve shadow, diffuse and glossy visibility.
                     visibility=[(o,o.visible_camera) for o in actors]
                     try:
                         for ob,_ in visibility:
                             ob.visible_camera=False
                         base=scale(dll,layer(scene,scratch/'sky.exr',size,tools),job)
+                        if vector:
+                            flow=tools.read_motion(env_file,size,job['target'])
                         t1=time.perf_counter()
                         contact=0
-                        if job['contacts']:
-                            progress(f"第 {frame} 帧 · 接触区",offset)
-                            contact=refine(scene,subjects,base,scratch,job,tools)
+                        if job['contacts'] and frame not in outputs.warmup:
+                            progress(f"第 {frame} 帧 · 接触区",completed)
+                            scene.render.use_compositing=False
+                            try:
+                                contact=refine(scene,subjects,base,scratch,job,tools)
+                            finally:
+                                scene.render.use_compositing=vector
                         t2=time.perf_counter()
                     finally:
                         for ob,visible in visibility:
                             ob.visible_camera=visible
                     old_key=key
-                    if key is not None:
+                    # A warmup skips contact refinement. Never reuse that partial
+                    # plate for the next published image.
+                    if key is not None and not (job['contacts'] and frame in outputs.warmup):
                         cached=base
-                plates.append((frame,scene.camera,cut,base,state,contact,t1-t0,t2-t1,t2-start))
+                plates.append((frame,scene.camera,cut,base,flow,state,contact,t1-t0,t2-t1,t2-start))
                 del base
             bpy.context.window.scene=ee
             for j,record in enumerate(plates):
-                frame,camera,cut,base,state,contact,te,tc,prep=record
+                frame,camera,cut,base,bg_flow,state,contact,te,tc,prep=record
                 plates[j]=None
                 del record
-                index=offset+j
+                warm=frame in outputs.warmup
                 t2=time.perf_counter()
                 ee.camera=camera
                 ee.frame_set(frame,subframe=sub)
                 bpy.context.view_layer.update()
-                progress(f"第 {frame} 帧 · 主体",index,hits=hits)
+                phase='恢复历史' if warm else '主体'
+                progress(f"第 {frame} 帧 · {phase}",completed,hits=hits)
                 # EEVEE's per-sample depth test uses the actual environment surfaces
                 # as holdouts. The foreground set remains in the same pass as actors.
                 try:
@@ -427,14 +452,26 @@ def run(scene,job,root,configure,progress,tools,dll,decode,encode):
                     for ob in world:
                         ob.is_holdout=False
                 t3=time.perf_counter()
-                progress(f"第 {frame} 帧 · 合成",index)
+                if not warm:
+                    progress(f"第 {frame} 帧 · 合成",completed)
                 suffix=f"_{frame:06d}" if anim else ""
-                if keep:
+                if keep and not warm:
                     write_image(result,base,ee,scratch/'pass.exr',True)
-                    (scratch/'pass.exr').rename(directory/f'environment{suffix}.exr')
-                    (scratch/'actors.exr').rename(directory/f'subject{suffix}.exr')
+                    outputs.publish(scratch/'pass.exr',directory/f'environment{suffix}.exr')
+                    outputs.publish(scratch/'actors.exr',directory/f'subject{suffix}.exr')
                 alpha=front[:,:,3:4]
                 np.clip(alpha,0,1,out=alpha)
+                guides=[]
+                if vector:
+                    actor_flow=tools.read_motion(actor_file,(w,h),job['target'])
+                    guides=[tools.merge_motion(bg_flow,actor_flow,alpha)]
+                    del bg_flow,actor_flow
+                if warm:
+                    temporal.restore(outputs.history_image(frame,decode),frame,camera.name,*guides)
+                    del alpha,front,base,guides
+                    warmups+=1
+                    progress('正在补帧',completed,warmup_frames=warmups)
+                    continue
                 coverage=float(alpha.mean())
                 partial=100*float(np.mean((alpha>0.001)&(alpha<0.999)))
                 # Compose premultiplied linear RGB, unmodified at subpixel boundaries.
@@ -446,18 +483,29 @@ def run(scene,job,root,configure,progress,tools,dll,decode,encode):
                 path=scratch/'composite.png'
                 write_image(result,front,ee,path)
                 del alpha,front,block
+                stamp=None
                 changed=0
                 if temporal:
-                    buf,history,changed=temporal.process(decode(path),frame,camera.name,cut)
-                    path=scratch/'ready.png'
-                    encode(path,buf,alpha=True)
-                dest=root/(f"frame_{frame:06d}.png" if anim else "hybrid.png")
-                path.rename(dest)
+                    if not vector and frame-1 in outputs.sources and not cut:
+                        temporal.restore(outputs.history_image(frame-1,decode),frame-1,camera.name)
+                    buf,history,changed=temporal.process(decode(path),frame,camera.name,cut,*guides)
+                    if vector and frame in outputs.sources:
+                        # An EXR-only repair already regenerated this guide.
+                        # The verified PNG stays authoritative for the next frame.
+                        temporal.restore(outputs.history_image(frame,decode),frame,camera.name,*guides)
+                    if changed:
+                        path=scratch/'ready.png'
+                        stamp=encode(path,buf,alpha=True,receipt=bool(outputs.book))
+                    del buf
+                dest=outputs.folder/(f"frame_{frame:06d}.png" if anim else "hybrid.png")
+                outputs.publish(path,dest,stamp)
                 end=time.perf_counter()
                 writer.writerow([frame,state,round(te,5),round(tc,5),contact,
                                  round(t3-t2,5),round(end-t3,5),round(100*coverage,4),round(partial,4),
                                  history,round(changed,4),round(prep+end-t2,5),dest.stat().st_size])
                 log.flush()
-                progress(f"完成第 {frame} 帧",index+1,hits=hits,proxies=proxies,last=dest.name,
-                         coverage=round(coverage,5),cache_policy=policy)
+                completed+=1
+                segments+=int(frame-1 in outputs.sources)
+                progress(f"完成第 {frame} 帧",completed,hits=hits,proxies=proxies,last=dest.name,
+                         coverage=round(coverage,5),cache_policy=policy,history_segments=segments)
     bpy.data.images.remove(result)

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>RRA 0.5.6 · 合成前超分实测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d141c;color:#edf3fb;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;--green:#64e3c5;--gold:#ffbc74;--line:#2c3946;--dim:#acbdcd}
+main{max-width:1120px;margin:auto;padding:32px 26px 48px}header,footer,.flex,nav,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer,.flex{justify-content:space-between}header{border-bottom:1px solid var(--line);padding-bottom:18px}
+header b{font-size:19px;letter-spacing:2px;color:var(--green);margin-right:12px}
+p,header,footer,small{color:var(--dim)}header,footer,small{font-size:13px}
+h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,40px);line-height:1.35;margin:24px 0 10px}h2{font-size:20px;margin:0 0 9px}
+nav{gap:7px;margin:22px 0 14px}button,select{font:inherit;font-size:14px;padding:8px 14px;border:1px solid #344757;border-radius:7px;color:inherit;background:#182635;cursor:pointer}
+button[aria-pressed=true]{background:var(--green);color:#082320;border-color:var(--green);font-weight:650}
+button:hover,select:hover{border-color:var(--green)}:focus-visible{outline:3px solid var(--gold)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);background:#162330;border:1px solid #283949;border-radius:10px;margin-bottom:24px}
+.stats section{padding:17px 20px}.stats b{display:block;font:600 clamp(21px,2.5vw,29px)/1.4 Consolas,monospace;font-variant-numeric:tabular-nums}
+.old{color:var(--gold)}.new{color:var(--green)}
+.grid{display:grid;grid-template-columns:1.3fr 1fr;gap:24px;align-items:start}.grid>section{min-width:0}
+#stage{position:relative;aspect-ratio:16/9;overflow:hidden;isolation:isolate;background:repeating-conic-gradient(#1c2a38 0 25%,#273847 0 50%) 50% / 22px 22px;border-radius:9px;touch-action:pan-y;cursor:ew-resize;--x:50%}
+img{position:absolute;width:100%;height:100%;pointer-events:none;user-select:none}#before{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+#cut{position:absolute;left:var(--x);top:0;bottom:0;background:white;width:2px}#cut:before{content:'↔';position:absolute;top:50%;left:1px;transform:translate(-50%,-50%);color:#192733;background:#f4fafc;font:600 20px/30px system-ui;text-align:center;width:30px;border-radius:50%}
+#stage b{position:absolute;top:12px;padding:4px 9px;background:#071321dd;border-radius:4px;font:600 13px/1.6 Consolas,monospace}
+#stage .old{left:12px}#stage .new{right:12px}
+input{width:100%;margin:13px 0;accent-color:var(--green);cursor:ew-resize}
+.chart{border:1px solid var(--line);border-radius:10px;padding:16px 19px;background:#121e29}
+.chart .flex{gap:5px}.legend{font-size:13px;margin:4px 0 10px}.legend span:before{content:'●';margin-right:5px}
+.metric{margin-top:12px}.metric .flex{font-size:13px;font-variant-numeric:tabular-nums}
+.track{height:5px;background:#263541;margin-top:5px;border-radius:8px;overflow:hidden}.track i{display:block;background:currentColor;height:100%;border-radius:8px}
+#parts{margin-top:14px;font-size:13px;border-top:1px solid var(--line);padding-top:9px}
+.block{margin-top:25px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:right;white-space:nowrap;padding:10px 12px;border-bottom:1px solid var(--line)}th{background:#14212e;font-size:13px;font-weight:500;color:var(--dim)}td:first-child,th:first-child{text-align:left}
+tr.chosen{background:#1c343e}footer{margin-top:25px;border-top:1px solid var(--line);padding-top:16px}
+@media(max-width:860px){.grid{grid-template-columns:1fr}.stats{grid-template-columns:1fr 1fr}.stats section{padding:12px 16px}}
+@media(max-width:520px){body{font-size:14px}main{padding:18px 14px 34px}header{gap:4px}button,select{padding:6px 9px;font-size:13px}nav{gap:5px}.stats section{padding:11px}.chart{padding:13px 14px}h2{font-size:18px}.metric{margin-top:10px}}
+</style>
+<main>
+<header><div><b>RRA</b>0.5.6　/　性能测试</div><span>Blender 5.1.1　·　RX 7700 XT　·　2026.12.25</span></header>
+<h1>合成前超分实测</h1>
+<p>同一段动画，分别使用 Blender 常规读取与新版快速 EXR 读取。保留原合成器、采样和最终 PNG 输出。切换场景可查看耗时和逐帧画质核对结果。</p>
+<nav id="tabs" aria-label="测试场景"></nav>
+<div class="stats" id="stats" aria-live="polite"></div>
+<div class="grid">
+<section>
+<div class="flex"><h2>实际输出</h2><small id="dims"></small></div>
+<div id="stage"><img id="after" alt="新版输出"><img id="before" alt="旧版输出"><span id="cut"></span><b class="old">0.5.5</b><b class="new">0.5.6</b></div>
+<input id="slider" type="range" min="0" max="100" value="50" aria-label="左右对照位置">
+<p id="quality"></p>
+</section>
+<section class="chart">
+<div class="flex"><h2>每帧耗时</h2><select id="round" aria-label="统计轮次"><option>四轮中位数</option><option>第 1 轮</option><option>第 2 轮</option><option>第 3 轮</option><option>第 4 轮</option></select></div>
+<div class="legend"><span class="old">0.5.5</span><span class="new">0.5.6</span>毫秒 · 不含首帧</div>
+<div id="chart"></div><p id="parts"></p>
+</section>
+</div>
+<section class="block"><h2>四轮整段用时</h2>
+<div class="scroll"><table><thead><tr><th>轮次</th><th>先运行</th><th>0.5.5（秒）</th><th>0.5.6（秒）</th><th>节省时间</th><th>映射 EXR 数</th></tr></thead><tbody id="rows"></tbody></table></div>
+</section>
+<section class="block"><h2>如何阅读</h2>
+<p>总用时包括启动、首帧和写盘，取四次完整任务的中位数。阶段条形图先去掉每轮第一帧，再对剩余帧取平均。各阶段的中位数不宜直接相加。通道恢复包括图像上传、辅助 EXR 读取、最近邻放大和辅助通道上传。</p>
+<p>Motion 示例从第 16 帧起，EEVEE 8 采样，FSR 均衡，锐化 0.2，轮廓保护开启。多通道测试用深度和颜色标记混合画面并接回 Alpha。透明场景仅保留主体网格。并行、防闪烁、区域补渲及续渲均关闭。没有锁定显卡频率或后台负载，结论仅适用于这组测试。</p>
+</section>
+<footer><span>RRA Render Accelerator　·　离线报告</span><span>图片和数据均已嵌入，无需联网</span></footer>
+</main>
+<script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id),stage=el('stage'),slider=el('slider'),round=el('round');
+const keys=['render_exr','read_exr','fsr','restore_passes','composite_png'];
+const names=['渲染与 EXR 写入','主图 EXR 读取','浮点超分','通道恢复','合成与 PNG 写入'];
+let current=0;
+function median(vals){const a=vals.slice().sort((x,y)=>x-y);return (a[1]+a[2])/2}
+function show(i){
+ current=i;
+ const c=data[i],idx=round.selectedIndex-1;
+ Array.from(el('tabs').children).forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+ const [a,b]=idx<0?c.summary:c.results.map(arr=>arr[idx]);
+ const pct=100*(1-b.wall/a.wall);
+ const titles=['旧版 · 秒','新版 · 秒',pct>=0?'用时减少':'用时增加','逐像素一致 · 四轮'];
+ el('stats').innerHTML=[a.wall.toFixed(3),b.wall.toFixed(3),Math.abs(pct).toFixed(2)+'%',c.equal+' / '+c.total].map((v,k)=>'<section><small>'+titles[k]+'</small><b class="'+(k===0?'old':k===1?'new':'')+'">'+v+'</b></section>').join('');
+ el('dims').textContent=c.w+' × '+c.h+'　·　第 '+c.example[0]+' 轮第 '+c.example[1]+' 帧';
+ el('before').src=c.images[0];el('after').src=c.images[1];
+ el('quality').textContent='拖动滑块对照同一帧。四轮共 '+c.total+' 对 PNG，共有 '+c.changed+' 个像素不同，最大单通道差 '+c.peak+'，Alpha 最大差 '+c.alpha+'。逐像素统计使用原始 RGBA 数据。';
+ const largest=Math.max(...keys.flatMap(k=>[a[k],b[k]]));
+ el('chart').innerHTML=keys.map((key,k)=>'<div class="metric"><div class="flex"><span>'+names[k]+'</span><span><span class="old">'+a[key].toFixed(2)+'</span>　<span class="new">'+b[key].toFixed(2)+'</span></span></div>'+[a,b].map((row,j)=>'<div class="track"><i class="'+(j?'new':'old')+'" style="width:'+row[key]*100/largest+'%"></i></div>').join('')+'</div>').join('');
+ const detail=key=>(idx<0?median(c.results[1].map(v=>v[key])):b[key]).toFixed(2);
+ el('parts').textContent=c.case==='film'?'仅透明胶片没有深度或彩色辅助通道。':'新版辅助通道读取 '+detail('aux_read')+' 毫秒，放大 '+detail('aux_expand')+' 毫秒，上传 '+detail('aux_upload')+' 毫秒。';
+ el('rows').innerHTML=c.results[0].map((x,j)=>{
+    const y=c.results[1][j],gain=x.wall-y.wall;
+    return '<tr class="'+(idx===j?'chosen':'')+'"><td>第 '+(j+1)+' 轮 · '+c.n+' 帧</td><td>'+(j===0||j===3?'0.5.5':'0.5.6')+'</td><td>'+x.wall.toFixed(2)+'</td><td>'+y.wall.toFixed(2)+'</td><td class="'+(gain>=0?'new':'old')+'">'+gain.toFixed(2)+' 秒</td><td>'+y.mapped+'</td></tr>';
+ }).join('');
+}
+data.forEach((c,j)=>{const button=document.createElement('button');button.textContent=c.name+' · '+c.h+'p';button.onclick=()=>{round.selectedIndex=0;show(j)};el('tabs').append(button)});
+round.onchange=()=>show(current);
+slider.oninput=()=>stage.style.setProperty('--x',slider.value+'%');
+function drag(e){const r=stage.getBoundingClientRect();slider.value=(e.clientX-r.left)*100/r.width;slider.oninput()}
+stage.onpointerdown=e=>{stage.setPointerCapture(e.pointerId);drag(e)};
+stage.onpointermove=e=>{if(stage.hasPointerCapture(e.pointerId))drag(e)};
+show(0);
+</script></html>

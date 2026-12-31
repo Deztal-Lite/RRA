@@ -17,6 +17,9 @@ class Stabilizer:
         self.history = None
         self.frame = self.camera = None
 
+    def restore(self, pixels, frame, camera):
+        self.history, self.frame, self.camera = pixels, frame, camera
+
     def process(self, pixels, frame, camera, marker=False):
         last = self.history
         reason = 'blend'
@@ -137,13 +140,18 @@ def scores(ref, image, rect):
     # Use narrow stripes to avoid full-size float copies on large renders.
     total = edges = err = hits = 0
     for y in range(0,len(ref),128):
-        a = ref[y:y+128].astype(np.int16)
+        # Include both neighbours across a stripe boundary, but score each
+        # row exactly once. The crop above defines the true image boundary.
+        top = max(0,y-1)
+        stripe = ref[top:y+129].astype(np.int16)
+        rows = slice(y-top,y-top+min(128,len(ref)-y))
+        a = stripe[rows]
         b = image[y:y+128].astype(np.int16)
         change = np.abs(a-b)
         d = change[:,:,:3].mean(axis=2)
         if a.shape[2]==4:
             d = d*(a[:,:,3]/255.) + change[:,:,3]
-        lum = (a[:,:,0]+2*a[:,:,1]+a[:,:,2])//4
+        lum = (stripe[:,:,0]+2*stripe[:,:,1]+stripe[:,:,2])//4
         mask = np.zeros(lum.shape, bool)
         for axis in [0,1]:
             g = np.abs(np.diff(lum,axis=axis)) >= 16
@@ -153,6 +161,7 @@ def scores(ref, image, rect):
             else:
                 mask[1:] |= g
                 mask[:-1] |= g
+        mask = mask[rows]
         total += float(d.sum())
         hits += d.size
         err += float(d[mask].sum())
@@ -160,7 +169,7 @@ def scores(ref, image, rect):
     return round(total/max(1,hits),4),round(err/max(1,edges),4)
 
 
-def probe(scene,job,root,fsr,decode,encode,update):
+def probe(scene,job,root,fsr,decode,encode,update,make_pipeline):
     """Compare one frame against a higher-sample native render. No temporal history."""
     scene.frame_set(job['range'][0],subframe=job['subframe'])
     r = scene.render
@@ -184,11 +193,12 @@ def probe(scene,job,root,fsr,decode,encode,update):
     update("rendering",phase="原生参考图")
     render(scene,ref_path)
     ref = decode(ref_path)
-    if np.any(ref[:,:,3]!=255):
+    if not job["precompose"] and np.any(ref[:,:,3]!=255):
         candidates = [v for v in candidates if v[0]=='NATIVE']
     if c:
         scene.cycles.use_adaptive_sampling=job['adaptive']
     results=[]
+    pipeline=None
     for i,(mode,n,factor) in enumerate(candidates):
         update("rendering",phase=f"试算 {i+1} / {len(candidates)}")
         setattr(opt,key,n)
@@ -199,6 +209,13 @@ def probe(scene,job,root,fsr,decode,encode,update):
         t=time.perf_counter()
         if mode=='NATIVE':
             render(scene,dest)
+            dt=time.perf_counter()-t
+            image=decode(dest)
+        elif job['precompose']:
+            if pipeline is None:
+                pipeline=make_pipeline(scene)
+            t=time.perf_counter()
+            pipeline.capture(job['range'][0],job['subframe'],job['internal'],n,dest)
             dt=time.perf_counter()-t
             image=decode(dest)
         else:
@@ -230,14 +247,182 @@ def probe(scene,job,root,fsr,decode,encode,update):
 
 
 
-def read_linear(path,w,h):
+def read_linear(path,w,h,buf=None):
     image = bpy.data.images.load(str(path), check_existing=False)
     try:
         if tuple(image.size)!=(w,h) or image.channels!=4:
             raise RuntimeError('混合图层的尺寸或通道不匹配')
         image.alpha_mode='PREMUL'
-        buf=np.empty((h,w,4),np.float32)
+        if buf is None:
+            buf=np.empty((h,w,4),np.float32)
+        elif buf.shape != (h,w,4) or buf.dtype != np.float32 or not buf.flags.c_contiguous:
+            raise ValueError("EXR 缓冲尺寸或格式错误")
         image.pixels.foreach_get(buf.ravel())
         return buf
     finally:
         bpy.data.images.remove(image)
+
+# Vector passes are stored as a transient 32-bit RGB EXR, never display transformed.
+def motion_pass(scene, scratch, name):
+    enabled=[v for v in scene.view_layers if v.use]
+    if len(enabled)!=1:
+        raise RuntimeError("运动通道需要一个启用的视图层")
+    view=enabled[0]
+    view.use_pass_z=True
+    view.use_pass_vector=True
+    g=bpy.data.node_groups.new('RRA Motion '+name,'CompositorNodeTree')
+    scene.compositing_node_group=g
+    scene.render.use_compositing=True
+    g.interface.new_socket(name='Image',in_out='OUTPUT',socket_type='NodeSocketColor')
+    dst=g.nodes.new('NodeGroupOutput')
+    layers=g.nodes.new('CompositorNodeRLayers')
+    layers.scene=scene
+    layers.layer=view.name
+    g.links.new(layers.outputs['Image'],dst.inputs[0])
+    node=g.nodes.new('CompositorNodeOutputFile')
+    node.directory=str(scratch)
+    node.file_name='guide'+name
+    node.format.media_type='IMAGE'
+    node.format.file_format='OPEN_EXR'
+    node.format.color_mode='RGB'
+    node.format.color_depth='32'
+    node.format.exr_codec='ZIP'
+    node.save_as_render=False
+    node.file_output_items.new('RGBA','data')
+    sep=g.nodes.new('CompositorNodeSeparateColor')
+    pack=g.nodes.new('CompositorNodeCombineColor')
+    g.links.new(layers.outputs['Vector'],sep.inputs[0])
+    for i in (0,1):
+        g.links.new(sep.outputs[i],pack.inputs[i])
+    g.links.new(layers.outputs['Depth'],pack.inputs[2])
+    g.links.new(pack.outputs[0],node.inputs[0])
+    if not layers.outputs['Vector'].enabled or not all(link.is_valid for link in g.links):
+        raise RuntimeError('无法启用运动通道，请改用轻量模式')
+    return scratch/('guide'+name+'data.exr')
+
+
+def read_motion(path,source,target):
+    if not path.is_file():
+        raise RuntimeError('运动通道写入失败，请改用轻量模式')
+    sw,sh=source
+    w,h=target
+    data=read_linear(path,sw,sh)
+    path.unlink()
+    if (w,h)==(sw,sh):
+        g=data[::-1].copy()
+    else:
+        # Nearest sample avoids blending depth/motion from different surfaces.
+        xs=np.minimum(sw-1,((np.arange(w)+.5)*sw/w).astype(np.int32))
+        ys=sh-1-np.minimum(sh-1,((np.arange(h)+.5)*sh/h).astype(np.int32))
+        g=data[ys[:,None],xs[None,:]]
+    g[:,:,0]*=w/sw
+    g[:,:,1]*=-h/sh
+    g[:,:,3]=1
+    return g
+
+
+def merge_motion(bg,actor,alpha):
+    # EXR alpha has a bottom-left origin. The packed guides already use PNG order.
+    a=alpha[::-1,:,0]
+    np.copyto(actor,bg,where=(a<=.001)[:,:,None])
+    actor[:,:,3]=np.where(a>=.999,2,np.where(a<=.001,1,0))
+    return actor
+
+
+def temporal_method(scene,job):
+    if not job['animation'] or not job['stability']:
+        return 'off'
+    if job['temporal_mode']!='VECTOR':
+        return 'light'
+    if scene.render.use_motion_blur:
+        return 'light_blur'
+    if job['action']!='HYBRID' and ((scene.render.use_compositing and scene.compositing_node_group)
+            or (job.get('precompose') and job['mode']!='NATIVE')):
+        return 'light_compositor'
+    if sum(v.use for v in scene.view_layers)!=1:
+        return 'light_layers'
+    return 'vector'
+
+
+class Reproject:
+    """Blend verified samples from the preceding frame, always keeping raw current depth."""
+    def __init__(self,dll,job,root):
+        import ctypes as ct
+        self.fn=dll.reproject
+        self.fn.argtypes=[ct.c_void_p]*5+[ct.c_int,ct.c_int,ct.c_float,ct.c_void_p]
+        self.history=self.previous=self.frame=self.camera=None
+        self.strength=job['strength']
+        self.log=root/'temporal.csv'
+        self.log.write_text('frame,event,mean_motion_px,invalid_pct,depth_pct,light_pct,detail_pct,accepted_pct,modified_pct,highlight_pct\n',encoding='ascii')
+
+    def event(self,now,guide,frame,camera,marker):
+        if self.history is None:
+            return 'first'
+        if frame!=self.frame+1:
+            return 'gap'
+        if marker or self.camera!=camera:
+            return 'camera'
+        h,w=now.shape[:2]
+        y,x=np.mgrid[1:h:max(1,h//56),1:w:max(1,w//96)]
+        v=guide[y,x]
+        px=x+v[:,:,0]
+        py=y+v[:,:,1]
+        valid=(px>=0)&(px<w)&(py>=0)&(py<h)&(v[:,:,3]>0)
+        if valid.mean()<.28:
+            return 'cut'
+        px=np.minimum(w-1,np.rint(px[valid]).astype(np.int32))
+        py=np.minimum(h-1,np.rint(py[valid]).astype(np.int32))
+        a=now[y[valid],x[valid],:3].astype(np.float32)
+        b=self.history[py,px,:3].astype(np.float32)
+        rgb=a-b
+        delta=rgb.mean(axis=1)
+        # A coherent global change in illumination must never leave an exposure tail.
+        if (abs(delta.mean())>6 and max((delta>4).mean(),(delta< -4).mean())>.64
+                or np.abs(rgb.mean(axis=0)).max()>11 and (np.abs(rgb).max(axis=1)>8).mean()>.66):
+            return 'light'
+        if np.abs(rgb).mean()>23 or (np.abs(rgb).max(axis=1)>38).mean()>.31:
+            return 'cut'
+        if np.abs(rgb).mean()>7:
+            denom=a.std()*b.std()
+            if denom>20 and ((a-a.mean())*(b-b.mean())).mean()/denom<.42:
+                return 'cut'
+        return 'blend'
+
+    @staticmethod
+    def validate(pixels, guide):
+        if (guide.shape!=pixels.shape or guide.dtype!=np.float32 or pixels.dtype!=np.uint8
+                or pixels.shape[2]!=4 or not pixels.flags.c_contiguous or not guide.flags.c_contiguous):
+            raise RuntimeError('运动通道尺寸或布局有误')
+
+    def restore(self, pixels, frame, camera, guide):
+        self.validate(pixels, guide)
+        self.history, self.previous = pixels, guide
+        self.frame, self.camera = frame, camera
+
+    def process(self,pixels,frame,camera,marker,guide,*,record=True):
+        self.validate(pixels, guide)
+        h,w=pixels.shape[:2]
+        reason=self.event(pixels,guide,frame,camera,marker)
+        stats=np.zeros(7,np.uint32)
+        if reason=='blend':
+            out=np.empty_like(pixels)
+            ret=self.fn(pixels.ctypes.data,self.history.ctypes.data,guide.ctypes.data,
+                        self.previous.ctypes.data,out.ctypes.data,w,h,self.strength,stats.ctypes.data)
+            if ret:
+                raise RuntimeError('运动重投影失败')
+            pixels[:]=out
+            self.history=out
+        else:
+            self.history=pixels.copy()
+        self.previous=guide
+        self.camera=camera
+        self.frame=frame
+        if not record:
+            return pixels, reason, 0
+        small=guide[::8,::8]
+        speed=np.hypot(small[:,:,0],small[:,:,1])
+        avg=float(np.mean(speed[np.isfinite(speed)])) if np.isfinite(speed).any() else 0
+        ratios=stats*(100./((w-2)*(h-2)))
+        with self.log.open('a',encoding='ascii') as f:
+            f.write(f'{frame},{reason},{avg:.4f},'+','.join(f'{q:.4f}' for q in ratios)+'\n')
+        return pixels,reason,float(ratios[5])

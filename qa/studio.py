@@ -169,6 +169,8 @@ for f,x in [(1,3.2),(24,0),(48,-3.2)]:
     cam.keyframe_insert(data_path='rotation_euler',frame=f)
 s.frame_set(1)
 p=s.rra
+if '--software' in sys.argv:
+    p.hip=False
 p.tune=True
 p.advanced=True
 p.ee_samples=48
@@ -185,6 +187,9 @@ for area in b.context.screen.areas:
     if area.type=='VIEW_3D':
         area.spaces.active.region_3d.view_perspective='CAMERA'
         area.spaces.active.overlay.show_overlays=False
+if '--software' in sys.argv:
+    s.render.resolution_percentage=25
+    p.ee_samples=p.cycles_samples=2
 b.ops.wm.save_as_mainfile(filepath=str(root/'Studio.blend'))
 for mode in ('HYBRID','RENDER'):
     p.mode='NATIVE'

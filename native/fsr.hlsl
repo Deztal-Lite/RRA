@@ -4,7 +4,7 @@
 #define FSR_RCAS_F 1
 #include "ffx_a.h"
 #include "ffx_fsr1.h"
-cbuffer Config : register(b0) { float sharpness; float protect; float hdr; float pad; };
+cbuffer Config : register(b0) { float sharpness; float protect; float hdr; float rgba; };
 Texture2D<float4> src:register(t0);
 RWTexture2D<float4> dst:register(u0);
 SamplerState samp:register(s0);
@@ -24,7 +24,18 @@ void easu(uint3 pos:SV_DispatchThreadID){
 uint w,h,x,y;src.GetDimensions(w,h);dst.GetDimensions(x,y);
 if(pos.x>=x||pos.y>=y) return;
 uint4 a,b,c,d;FsrEasuCon(a,b,c,d,w,h,w,h,x,y);
-float3 v;FsrEasuF(v,pos.xy,a,b,c,d);dst[pos.xy]=float4(v,1);
+float3 v;FsrEasuF(v,pos.xy,a,b,c,d);
+float coverage=1;
+if(rgba>0){
+ // At silhouettes interpolate coverage and premultiplied RGB with the same kernel.
+ float2 uv=(float2(pos.xy)+.5)/float2(x,y);
+ float4 sampleColor=src.SampleLevel(samp,uv,0);
+ coverage=saturate(sampleColor.a);
+ float4 neighbors=src.GatherAlpha(samp,uv);
+ if(min(min(neighbors.x,neighbors.y),min(neighbors.z,neighbors.w))<.999)
+    v=perceptual(sampleColor).rgb;
+}
+dst[pos.xy]=float4(v,coverage);
 }
 [numthreads(8,8,1)]
 void rcas(uint3 pos:SV_DispatchThreadID){
@@ -47,10 +58,17 @@ if(protect>0 || hdr>0){
  c=lerp(c,clamp(c,lo,hi),edge);
  c=lerp(c,mid,edge*.65);
 }
-float3 color=lerp(mid,c,sharpness);
+float alpha=src.Load(int3(pos.xy,0)).a;
+float amount=sharpness;
+if(rgba>0){
+ float a=min(FsrRcasLoadF(p+int2(1,0)).a,FsrRcasLoadF(p-int2(1,0)).a);
+ float bmin=min(FsrRcasLoadF(p+int2(0,1)).a,FsrRcasLoadF(p-int2(0,1)).a);
+ if(min(alpha,min(a,bmin))<.999) amount=0;
+}
+float3 color=lerp(mid,c,amount);
 if(hdr>0){
  float3 t=saturate(color);
  color=min(65504.,t*t/max(1.e-6,1.-t*t));
 }
-dst[pos.xy]=float4(color,1);
+dst[pos.xy]=float4(alpha==0?float3(0,0,0):color,alpha);
 }

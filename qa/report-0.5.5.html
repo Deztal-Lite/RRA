@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>RRA 0.5.5 · 补帧画面对照</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0c1219;color:#eff5fa;font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;--mint:#66e0cb;--dim:#a3b4c4}
+main{max-width:1120px;padding:32px 28px 55px;margin:auto}
+header,.line,.modes,.legend,.bar,.numbers,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.line,.bar,footer{justify-content:space-between}
+header{color:var(--dim);font-size:13px;border-bottom:1px solid #2c3846;padding-bottom:18px}
+header strong{font-size:19px;letter-spacing:2px;color:var(--mint)}
+header b{font-weight:500;color:#d1dbe6;margin-left:12px}
+h1,h2,p{margin:0}h1{margin:24px 0 6px;font-size:clamp(27px,4vw,39px);letter-spacing:.03em}
+p,small,footer{color:var(--dim)}h2{font-size:20px;margin:32px 0 6px}
+.line{margin:22px 0 14px}.modes{gap:4px}
+button,select{font:inherit;font-size:14px;color:#edf7fa;background:#182330;border:1px solid #354350;border-radius:7px;padding:7px 11px;cursor:pointer}
+button:hover,select:hover{border-color:var(--mint)}
+button[aria-pressed=true]{background:#86e9d5;border-color:#86e9d5;color:#082421;font-weight:650}
+select{max-width:100%}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #ffbd68}
+.area{display:grid;grid-template-columns:minmax(0,1fr) 252px;gap:18px;align-items:start}
+.viewer{min-width:0}
+#stage{position:relative;border-radius:9px;isolation:isolate;overflow:hidden;aspect-ratio:16/9;touch-action:pan-y;cursor:ew-resize;background:repeating-conic-gradient(#202a33 0 25%,#293744 0 50%) 50%/24px 24px;--pos:50%}
+img{width:100%;height:100%;display:block;position:absolute;pointer-events:none;user-select:none}
+#left{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+#split{position:absolute;top:0;bottom:0;left:var(--pos);width:2px;background:white;box-shadow:0 0 6px #0008}
+#split:after{content:'↔';position:absolute;top:50%;left:1px;transform:translate(-50%,-50%);background:#f7fcff;color:#152632;border-radius:50%;width:33px;text-align:center;font:bold 20px/33px system-ui}
+.tag{position:absolute;top:12px;background:#081019dc;padding:4px 10px;font-size:12px;border-radius:5px}
+#tagL{left:12px;color:#ffc362}#tagR{right:12px;color:var(--mint)}
+input{width:100%;margin:14px 0;accent-color:var(--mint);cursor:ew-resize}
+.legend{font-size:12px;gap:10px;color:#ced9e1}
+.legend i{display:inline-block;width:12px;height:12px;vertical-align:-1px;border-radius:2px;border:1px solid #ffffff33;margin-right:4px}
+aside{background:#131e29;border:1px solid #293947;border-radius:9px;padding:18px}
+aside p{font-size:13px}.numbers{gap:0;margin-top:8px}.numbers>div{width:50%}
+.numbers strong{display:block;font:600 21px/1.5 Consolas,monospace;font-variant-numeric:tabular-nums;color:#ffc362}
+.numbers>div+div strong{color:var(--mint)}
+.pair+.pair{padding-top:11px;border-top:1px solid #2a3947;margin-top:12px}
+#caption{line-height:1.7;margin:14px 0 0}
+.scroll{overflow:auto;margin-top:14px}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{text-align:right;padding:11px 12px;border-bottom:1px solid #253340}
+th{font-size:13px;font-weight:500;color:var(--dim);background:#131c26}
+td:first-child,th:first-child{text-align:left}tr.active{background:#142a30}
+td button{padding:0;color:#e3edf7;border:none;background:none;border-radius:1px}
+td button:hover,.active button,td:nth-child(5){color:var(--mint)}
+footer{border-top:1px solid #2c3846;margin-top:25px;padding-top:16px;font-size:13px}
+@media(max-width:840px){.area{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr;gap:14px}.pair+.pair{border:none;padding:0;margin:0}.numbers strong{font-size:17px}}
+@media(max-width:570px){main{padding:18px 14px}header{gap:5px}body{font-size:14px}.modes{gap:5px}select,button{font-size:13px;padding:6px 8px}.numbers strong{font-size:15px}aside{padding:11px;gap:10px}.tag{top:7px;padding:3px 7px}.numbers{margin-top:3px}#split:after{font-size:15px;line-height:26px;width:26px}}
+</style>
+<main>
+<header><div><strong>RRA</strong><b>0.5.5　/　渲染测试</b></div><span>Blender 5.1.1　·　RX 7700 XT　·　2026.12.25</span></header>
+<h1>补帧画面对照</h1>
+<p>同一镜头、同一帧，分别关闭和开启防闪烁历史恢复。拖动分界线，比较两种补帧方式与连续渲染的差异。</p>
+<div class="line">
+<div class="modes"><select aria-label="测试场景" id="scene"></select><select aria-label="帧号" id="frame"></select></div>
+<div class="modes" id="modes"><button>补帧原图</button><button>像素差异</button><button>连续渲染</button></div>
+</div>
+<div class="area">
+<div class="viewer">
+<div id="stage">
+<img id="right" alt="恢复历史"><img id="left" alt="直接补帧">
+<span id="split"></span><span class="tag" id="tagL">直接补帧</span><span class="tag" id="tagR">恢复历史</span>
+</div>
+<input type="range" id="slider" min="0" max="100" value="50" aria-label="左右分界位置">
+<div id="note"></div>
+</div>
+<aside id="values" aria-live="polite"></aside>
+</div>
+<p id="caption"></p>
+<h2>各场景的补帧结果</h2>
+<p>点击场景名称查看样图。误差是每个目标帧的 RGB 通道平均绝对差，再对该组帧取平均。用时为整次续渲，包含校验、启动与额外渲染。</p>
+<div class="scroll"><table><thead><tr><th>场景</th><th>尺寸</th><th>补图数</th><th>直接补帧误差</th><th>恢复后误差</th><th>额外渲染</th><th>直接 → 恢复（秒）</th></tr></thead><tbody id="table"></tbody></table></div>
+<h2>如何理解这些数字</h2>
+<p>测试使用 Motion 示例第 16 至 23 帧，每种设置各跑一次。每组从同一个连续渲染任务创建两份测试副本，模拟缺图与坏图。帧号可能重复，耗时受负载影响。色值范围为 0 至 255，表格中的 0.0000 可能来自四舍五入，精确相同请看「差异像素」。</p>
+<p>运动模式通过临时渲染上一帧重建辅助通道。区域补渲最多预热两帧，仍可能有细微差异。首帧、切镜标记处及步长大于 1 时保持原规则。混合测试同时修复了一张 EXR 图层。中断测试仅列出成功重试所用时间。</p>
+<footer><span>RRA Render Accelerator　·　离线报告</span><span>所有样图和数据均嵌入本文件</span></footer>
+</main>
+<script>
+const {cases,images}=/*REPORT_DATA*/;
+const el=id=>document.getElementById(id), scene=el('scene'),frame=el('frame'),stage=el('stage'),slider=el('slider');
+let mode=0;
+const controls=Array.from(el('modes').children);
+const parts=(title,a,b)=>'<div class="pair"><p>'+title+'</p><div class="numbers">'+[a,b].map((v,i)=>'<div><small>'+(i?'恢复':'直接')+'</small><strong>'+v+'</strong></div>').join('')+'</div></div>';
+const legend='<div class="legend">RGB 最大单通道差值　'+['#0d151f','#2a7088','#35caba','#ffc362','#ff6f49'].map((color,i)=>'<span><i style="background:'+color+'"></i>'+(i===4?'≥4':i)+'</span>').join('')+'</div>';
+function render(){
+ const c=cases[scene.selectedIndex],shot=c.shots[frame.selectedIndex], [a,b]=shot.variants;
+ const single=mode===2,key=mode===1?'chart':'photo';
+ el('right').src=images[single?shot.reference:b[key]];
+ el('right').alt=single?'连续渲染参考图':'恢复历史';
+ el('left').src=images[a[key]];
+ for(const id of ['tagL','split','slider'])el(id).hidden=single;
+ el('left').style.display=single?'none':'block';
+ el('tagR').textContent=single?'连续渲染':'恢复历史';
+ stage.style.cursor=single?'default':'ew-resize';
+ controls.forEach((button,i)=>button.setAttribute('aria-pressed',String(i===mode)));
+ el('note').innerHTML=mode===1?legend:'<small>'+(single?'此图是计算差异的参照。':'两侧均为实际输出的 PNG。选择「像素差异」可用颜色查看微小变化。')+'</small>';
+ el('values').innerHTML=parts('平均绝对差 · RGB',(+a.mae).toFixed(5),(+b.mae).toFixed(5))
+  +parts('最大单通道差',a.peak,b.peak)
+  +parts('差异像素 · 占整帧',...[a,b].map(v=>(100*v.changed/(c.w*c.h)).toFixed(2)+'%'))
+  +parts('本组用时 · 秒',a.wall,b.wall);
+ el('caption').textContent=c.w+' × '+c.h+'　/　第 '+shot.frame+' 帧　·　直接补帧有 '+Number(a.changed).toLocaleString()+' 个像素与参照不同，恢复后有 '+Number(b.changed).toLocaleString()+' 个。整组额外渲染 '+b.warmups+' 帧。';
+}
+function selectCase(i){
+ scene.selectedIndex=i;
+ frame.replaceChildren(...cases[i].shots.map(s=>new Option('第 '+s.frame+' 帧',s.frame)));
+ Array.from(el('table').rows).forEach((row,j)=>row.classList.toggle('active',i===j));
+ render();
+}
+cases.forEach((c,i)=>{
+ scene.add(new Option(c.name,c.case));
+ const avg=k=>(c.shots.reduce((v,s)=>v+Number(s.variants[k].mae),0)/c.shots.length).toFixed(4);
+ const [a,b]=c.shots[0].variants,row=el('table').insertRow(),button=document.createElement('button');
+ button.textContent=c.name;button.onclick=()=>{selectCase(i);scene.scrollIntoView({block:'center'})};
+ row.insertCell().append(button);
+ for(const value of [c.w+' × '+c.h,c.shots.length,avg(0),avg(1),b.warmups,a.wall+' → '+b.wall])row.insertCell().textContent=value;
+});
+controls.forEach((b,i)=>b.onclick=()=>{mode=i;render()});
+scene.onchange=()=>selectCase(scene.selectedIndex);frame.onchange=render;
+slider.oninput=()=>stage.style.setProperty('--pos',slider.value+'%');
+function drag(e){const r=stage.getBoundingClientRect();slider.value=100*(e.clientX-r.left)/r.width;slider.oninput()}
+stage.onpointerdown=e=>{if(mode!==2){stage.setPointerCapture(e.pointerId);drag(e)}};
+stage.onpointermove=e=>{if(stage.hasPointerCapture(e.pointerId))drag(e)};
+selectCase(0);
+</script></html>

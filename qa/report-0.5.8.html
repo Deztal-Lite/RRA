@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>RRA 0.5.8 · 时序超分实测</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;--bg:#0c131b;--panel:#13212d;--line:#293a48;--dim:#a6bacb;--a:#ffc17b;--b:#69e2c8;--violet:#b8aeff;color:#eef6fc;background:var(--bg);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1200px;padding:27px 32px 55px;margin:auto}
+header,footer,.row,nav,.controls,.legend,.buttons{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,footer,.row,.controls{justify-content:space-between}
+header,footer{font-size:13px;color:var(--dim);padding-bottom:16px;border-bottom:1px solid var(--line)}
+header b{font-size:20px;color:var(--b);letter-spacing:2px;margin-right:10px}
+h1,h2,p{margin:0}h1{font-size:clamp(27px,4vw,39px);line-height:1.35;letter-spacing:.03em;margin:22px 0 5px}
+h2{font-size:19px;line-height:1.5}
+p,small,label{color:var(--dim)}small,label{font-size:13px}
+.controls{margin:21px 0 14px}nav,.buttons{gap:6px}
+button,select{font:inherit;font-size:14px;color:inherit;background:#182938;border:1px solid #365061;border-radius:6px;cursor:pointer;padding:7px 13px}
+button[aria-pressed="true"]{border-color:var(--b);color:#052722;background:var(--b);font-weight:650}
+button:hover,select:hover{border-color:var(--b)}
+:focus-visible{outline:3px solid var(--a);outline-offset:2px}
+select{color:#eff6fc;margin-left:4px}label[for=ref] select{border-color:#946e4b;color:var(--a)}
+.tiles{display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.tiles section{padding:15px 19px;min-width:0}.tiles b{display:block;font:600 clamp(19px,2.4vw,27px)/1.5 Consolas,monospace}
+.tiles section:first-child b{color:var(--b);font-family:"Segoe UI","Microsoft YaHei",sans-serif}
+.a{color:var(--a)}.b{color:var(--b)}.v{color:var(--violet)}
+.compare{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(310px,1fr);gap:20px;align-items:start;margin-top:21px}
+.compare section{min-width:0}
+#photo{position:relative;isolation:isolate;touch-action:pan-y;cursor:ew-resize;overflow:hidden;--x:50%;--zoom:1;background:#050a10;aspect-ratio:16/9;border:1px solid var(--line);border-radius:9px;margin-top:12px}
+#photo img,.layer{display:block;position:absolute;inset:0;width:100%;height:100%;pointer-events:none;user-select:none}
+#photo img{transform:scale(var(--zoom))}
+.layer{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+#cut{position:absolute;top:0;bottom:0;left:var(--x);width:2px;background:white;box-shadow:0 0 5px #0006}
+#cut:after{content:'↔';position:absolute;top:50%;left:1px;transform:translate(-50%,-50%);background:white;color:#0b1820;width:31px;text-align:center;border-radius:50%;font:600 20px/31px system-ui}
+.tag{position:absolute;top:10px;background:#08131ee8;border-radius:5px;font-weight:600;font-size:13px;padding:4px 10px}
+.tag.a{left:10px}.tag.b{right:10px}
+#slider{width:100%;display:block;cursor:ew-resize;margin:12px 0;accent-color:var(--b)}
+.panel{background:#111f2a;border:1px solid var(--line);border-radius:10px;padding:17px}
+.panel p,#explain,#frameInfo,#env{font-size:13px;margin-top:9px}
+.time{margin-top:16px}.time .row{font-size:14px}.track{height:7px;background:#283c4b;border-radius:7px;overflow:hidden;margin-top:6px}.track i{display:block;height:100%;background:currentColor;border-radius:7px}
+.panel hr{border:0;border-top:1px solid var(--line);margin:17px 0}
+.lineItem{display:flex;gap:7px;justify-content:space-between;border-bottom:1px solid #223342;padding:7px 0;font-size:14px}
+.lineItem span:first-child{color:var(--dim)}
+.block{margin-top:27px}.block p{margin:7px 0}
+.legend{color:var(--dim);font-size:13px}.legend b:before{content:'●';margin-right:5px}
+#plot{background:#111e2a;border:1px solid var(--line);border-radius:9px;padding:7px;min-height:136px}
+svg{width:100%;display:block;overflow:visible}svg text{font:12px "Segoe UI",sans-serif;fill:#abc0d1}
+.scroll{overflow:auto;margin-top:12px}
+table{white-space:nowrap;border-collapse:collapse;text-align:right;width:100%;font-size:14px}
+td,th{border-bottom:1px solid var(--line);padding:10px 12px}
+th{background:#152531;font-size:13px;font-weight:500;color:#c9d7e3}
+td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}
+td button{padding:0;border:0;background:none;border-radius:2px}
+tr.selected{background:#12342f;color:var(--b)}tr.reference{color:var(--a)}
+.notes{border-top:1px solid var(--line);padding-top:18px;font-size:14px}
+footer{border-top:1px solid var(--line);border-bottom:0;padding:15px 0 0;margin-top:20px}
+@media(max-width:860px){.compare{grid-template-columns:1fr}.tiles{grid-template-columns:1fr 1fr}.tiles section{padding:11px 14px}}
+@media(max-width:550px){main{padding:16px 13px 36px}body{font-size:14px}button,select{font-size:13px;padding:6px 9px}.tag{font-size:12px;padding:3px 7px}.tiles section{padding:10px 11px}.panel{padding:14px}h2{font-size:18px}.tiles small{font-size:12px}.controls{margin-top:13px}header{gap:4px}nav{gap:5px}}
+</style>
+<main>
+<header><span><b>RRA</b>0.5.8　/　动画测试</span><span id="environment"></span></header>
+<h1>时序超分实测</h1>
+<p id="intro"></p>
+<div class="controls">
+<nav id="modes" aria-label="选择要检查的渲染方式"></nav>
+<label for="ref">左侧参照 <select id="ref"><option value="NATIVE">原生</option><option value="FSR1">FSR 1</option></select></label>
+</div>
+<div class="tiles" id="stats" aria-live="polite">
+<section><small>实际运行</small><b id="actual"></b></section>
+<section><small>整段用时 · 秒</small><b id="wall"></b></section>
+<section><small>平均 RGB 绝对差</small><b id="mae"></b></section>
+<section><small>帧间变化误差</small><b id="delta"></b></section>
+</div>
+<div class="compare">
+<section>
+<div class="row"><h2>同一帧对照</h2><div class="buttons" id="samples" aria-label="样例帧"></div></div>
+<div id="photo">
+<img id="right" alt="选中方式的输出">
+<div class="layer"><img id="left" alt="参照输出"></div>
+<div id="cut"></div><span id="leftTag" class="tag a"></span><span id="rightTag" class="tag b"></span>
+</div>
+<input id="slider" type="range" min="0" max="100" value="50" aria-label="调整左右画面分界位置">
+<div class="row"><small id="frame"></small>
+<label for="zoom">中心放大 <select id="zoom"><option>1×</option><option>2×</option><option>4×</option></select></label></div>
+<p id="frameInfo"></p>
+</section>
+<aside class="panel">
+<h2>整段用时</h2>
+<div id="times"></div>
+<p id="explain"></p>
+<hr>
+<h2>当前任务</h2>
+<div id="details"></div>
+<p id="env"></p>
+</aside>
+</div>
+<section class="block">
+<div class="row"><h2>逐帧差异</h2><div class="legend"><b class="b">RGB 绝对差</b><b class="v">帧间变化误差</b></div></div>
+<p id="plotNote"></p><div id="plot"></div>
+</section>
+<section class="block"><h2>五组结果</h2>
+<p id="tableNote"></p>
+<div class="scroll"><table><thead><tr><th>请求</th><th>实际运行</th><th>内部尺寸</th><th>整段秒数</th><th>平均 RGB 绝对差</th><th>帧间变化误差</th><th>最大通道差</th></tr></thead><tbody id="rows"></tbody></table></div>
+</section>
+<section class="block notes">
+<h2>怎么看这些数字</h2>
+<p>每组仅运行一次。整段用时取任务记录中的 wall，包含启动、渲染、数据传输、超分处理及保存。首帧没有可沿用的历史。短片的启动和初始化成本占比较高。</p>
+<p>RGB 绝对差在最终 8 位 PNG 上计算，对所有像素与三个颜色通道取平均。最大通道差为全段最大值。帧间变化误差比较两组图在同一位置从上一帧到当前帧的颜色变化量，先求差再取绝对值，首帧不参与。</p>
+<p>低误差代表更接近所选参照。原生图同样有采样噪声，时序重建会改变细节和锐度。这些数值未经运动补偿，无法单独判断闪烁、残影和主观画质。建议放大检查运动轮廓、细线和高光。</p>
+<p>时序版本号读取自任务返回的实际运行版本。显存读数按进程采样，DX12 为超分辅助进程，FSR 1 为 Blender 后台进程。两者范围不同，无法比较整机或整段的总显存需求。</p>
+</section>
+<footer><span>RRA Render Accelerator　·　离线报告</span><span>无外部资源，样图仅保留像素</span></footer>
+</main>
+<script>
+'use strict';
+const {groups,samples,media}=/*DATA*/;
+const id=key=>document.getElementById(key);
+const modes=Object.keys(groups),ref=id('ref'),slider=id('slider'),photo=id('photo');
+const labels={NATIVE:'原生',FSR1:'FSR 1',FSR31:'FSR 3.1',FSR41:'FSR 4.1',AUTO:'自动'};
+const actual=key=>groups[key].stats.fsr_version?'FSR '+groups[key].stats.fsr_version:labels[key];
+const size=s=>s.internal_width+' × '+s.internal_height;
+const fixed=(n,k=4)=>n==null?'—':n.toFixed(k);
+const mib=n=>n==null?'—':(n/1048576).toFixed(1)+' MiB';
+const baseline=groups.NATIVE.stats;
+const device=groups.AUTO.stats.fsr_device||groups.FSR41.stats.fsr_device;
+id('environment').textContent=[device,'EEVEE','Motion'].filter(Boolean).join('　·　');
+id('intro').textContent=baseline.width+' × '+baseline.height+'　·　第 '+baseline.first+' 至 '+baseline.last+' 帧　·　共 '+baseline.frames+' 帧　·　'+baseline.samples+' 采样　·　步长 '+baseline.step;
+photo.style.aspectRatio=baseline.width+'/'+baseline.height;
+let selected='FSR41',frame=samples[Math.floor(samples.length/2)];
+function control(root,text,fn){
+ const button=document.createElement('button');button.textContent=text;button.onclick=fn;root.append(button);
+}
+function choose(key){
+ selected=key;
+ if(ref.value===key)ref.value=key==='NATIVE'?'FSR1':'NATIVE';
+ render();
+}
+modes.forEach(key=>control(id('modes'),labels[key],()=>choose(key)));
+samples.forEach((f,i)=>control(id('samples'),(i===0?'首帧':i===samples.length-1?'末帧':'中间帧')+' '+f,()=>{frame=f;render()}));
+function drawPlot(rows){
+ const w=Math.max(240,id('plot').clientWidth-16), h=154,x0=45,y0=10,rw=w-x0-14,rh=h-y0-25;
+ const highest=Math.max(.01,...rows.map(r=>Math.max(r.rgb_mae,r.temporal_mae||0)));
+ const px=i=>x0+rw*(rows.length===1?.5:i/(rows.length-1)),py=v=>y0+rh*(1-v/highest);
+ let svg='<svg role="img" aria-label="同一色阶下逐帧 RGB 绝对差与帧间变化误差" viewBox="0 0 '+w+' '+h+'">';
+ for(const ratio of [0,.5,1]){
+  const value=ratio*highest,y=py(value);
+  svg+='<path d="M'+x0+' '+y+'h'+rw+'" stroke="#2c4453"/><text x="'+(x0-7)+'" y="'+(y+4)+'" text-anchor="end">'+fixed(value,1)+'</text>';
+ }
+ const index=rows.findIndex(r=>r.frame===frame);
+ svg+='<path d="M'+px(index)+' '+y0+'v'+rh+'" stroke="#a1b5c6" stroke-dasharray="4 4"/>';
+ for(const [field,color,title] of [['rgb_mae','#69e2c8','RGB'],['temporal_mae','#b8aeff','帧间']]){
+  const dots=rows.map((r,i)=>({v:r[field],i,f:r.frame})).filter(p=>p.v!=null);
+  if(!dots.length)continue;
+  svg+='<polyline fill="none" stroke="'+color+'" stroke-width="2" points="'+dots.map(p=>px(p.i)+','+py(p.v)).join(' ')+'"/>';
+  for(const p of dots){
+   const radius=p.i===index?4:rows.length<80?2.6:1;
+   svg+='<circle cx="'+px(p.i)+'" cy="'+py(p.v)+'" fill="'+color+'" r="'+radius+'"><title>第 '+p.f+' 帧 · '+title+' '+fixed(p.v)+'</title></circle>';
+  }
+ }
+ const step=Math.max(1,Math.ceil((rows.length-1)/Math.max(1,Math.floor(rw/65))));
+ rows.forEach((r,i)=>{if(i===rows.length-1||i%step===0&&i<=rows.length-1-step)
+     svg+='<text x="'+px(i)+'" y="'+(h-5)+'" text-anchor="middle">'+r.frame+'</text>'});
+ id('plot').innerHTML=svg+'</svg>';
+}
+function render(){
+ const base=ref.value, group=groups[selected],source=groups[base],s=group.stats,a=source.stats;
+ const q=group.summary[base],rows=group.quality[base],one=rows.find(r=>r.frame===frame);
+ Array.from(id('modes').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(selected===modes[i])));
+ Array.from(id('samples').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(samples[i]===frame)));
+ id('wall').textContent=fixed(s.wall,3);
+ id('actual').textContent=actual(selected);
+ id('mae').textContent=fixed(q.rgb);
+ id('delta').textContent=fixed(q.temporal);
+ id('left').src=media[source.preview[frame]];
+ id('right').src=media[group.preview[frame]];
+ id('leftTag').textContent=actual(base);
+ id('rightTag').textContent=(selected==='AUTO'?'自动 · ':'')+actual(selected);
+ id('frame').textContent='第 '+frame+' 帧 · 左侧 '+labels[base]+' / 右侧 '+labels[selected];
+ id('frameInfo').textContent='本帧 RGB 绝对差 '+fixed(one.rgb_mae)+'，最大通道差 '+one.peak+'。'+
+   (one.temporal_mae==null?'首帧没有前帧可比较。':'帧间变化误差 '+fixed(one.temporal_mae)+'。');
+ const limit=Math.max(a.wall,s.wall);
+ id('times').innerHTML=[base,selected].map((key,i)=>{
+    const sec=groups[key].stats.wall;
+    return '<div class="time '+(i?'b':'a')+'"><div class="row"><b>'+labels[key]+'</b><b>'+fixed(sec,3)+' 秒</b></div><div class="track"><i style="width:'+(100*sec/limit)+'%"></i></div></div>';
+ }).join('');
+ const change=100*(s.wall-a.wall)/a.wall;
+ id('explain').textContent='与'+labels[base]+'相比，'+(change===0?'两组用时相同。':'整段用时'+(change<0?'缩短 ':'增加 ')+fixed(Math.abs(change),2)+'%。');
+ const details=[['内部尺寸',size(s)],['输出 PNG',mib(s.output_bytes)]];
+ if(s.jitter_phases)details.push(['抖动相位数',s.jitter_phases]);
+ if(s.fsr_effect_bytes)details.push(['SDK 效果显存',mib(s.fsr_effect_bytes)]);
+ if(s.gpu_used_max_bytes!=null)details.push(['进程显存采样峰值',mib(s.gpu_used_max_bytes)]);
+ id('details').innerHTML=details.map(([k,v])=>'<div class="lineItem"><span>'+k+'</span><b>'+v+'</b></div>').join('');
+ id('env').textContent=(s.gpu_scope==='dx12_helper'?'DX12 超分辅助进程':'Blender 后台进程')+
+     (s.fsr_provider_id?' · 版本 ID '+s.fsr_provider_id:'');
+ id('plotNote').textContent=labels[selected]+' 相对'+labels[base]+'的差值。虚线标出当前样例帧。';
+ id('tableNote').textContent='所有差值以'+labels[base]+'为参照，单位为 8 位色阶。点击行首名称切换画面。';
+ const table=id('rows');table.replaceChildren();
+ for(const key of modes){
+    const g=groups[key],st=g.stats,d=g.summary[base];
+    const row=table.insertRow();
+    row.className=key===selected?'selected':key===base?'reference':'';
+    control(row.insertCell(),labels[key],()=>choose(key));
+    for(const value of [actual(key),size(st),fixed(st.wall,3),d?fixed(d.rgb):'参照',d?fixed(d.temporal):'参照',d?d.peak:'参照']){
+       row.insertCell().textContent=value;
+    }
+ }
+ drawPlot(rows);
+}
+ref.onchange=()=>{if(selected===ref.value)selected='AUTO';render()};
+id('zoom').onchange=e=>photo.style.setProperty('--zoom',parseInt(e.target.value,10));
+slider.oninput=()=>photo.style.setProperty('--x',slider.value+'%');
+function drag(e){const rect=photo.getBoundingClientRect();slider.value=100*(e.clientX-rect.left)/rect.width;slider.oninput()}
+photo.onpointerdown=e=>{photo.setPointerCapture(e.pointerId);drag(e)};
+photo.onpointermove=e=>{if(photo.hasPointerCapture(e.pointerId))drag(e)};
+window.addEventListener('resize',()=>drawPlot(groups[selected].quality[ref.value]));
+render();
+</script></html>

@@ -14,6 +14,8 @@ out.mkdir(parents=True,exist_ok=True)
 s = bpy.context.scene
 r = s.render
 s.rra.path = str(out)
+if '--software' in sys.argv:
+    s.rra.hip=False
 s.frame_start = 1
 s.frame_end = 5
 s.frame_step = 2
@@ -82,11 +84,14 @@ def run(engine,mode,anim,cancel=False):
         pic=task.root/f'frame_{frame:06d}.png'
         h=pic.read_bytes()
         assert struct.unpack('>II',h[16:24])==(723,411)
-        assert h[25]==(6 if mode=='NATIVE' else 2)
+        assert h[25]==(6 if mode=='NATIVE' or engine=='BLENDER_EEVEE' else 2)
         assert h[-8:-4]==b'IEND'
     if engine=='CYCLES':
         assert addon._status['persistent']==(anim and s.rra.reuse)
-        assert any('AMD' in name for name in addon._status['device'])
+        if s.rra.hip:
+            assert any('AMD' in name for name in addon._status['device'])
+        else:
+            assert addon._status['device']=='CPU'
     else:
         assert addon._status['rt']=='4' and addon._status['gi']=='2'
     assert addon._status['samples']==8
@@ -99,11 +104,6 @@ s.frame_end=55
 run('BLENDER_EEVEE','FAST',True,True)
 s.rra.mode='FAST'
 r.film_transparent=True
-try:
-    addon.plan(s,False)
-except ValueError as exc:
-    print('EXPECTED',exc)
-else:
-    raise AssertionError("transparent FSR was not blocked")
+assert addon.plan(s,False)['precompose']
+run('BLENDER_EEVEE','FAST',False)
 print('RRA_TEST_PASS',flush=True)
-

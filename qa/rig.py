@@ -9,6 +9,8 @@ s.render.resolution_x=480
 s.render.resolution_y=270
 s.render.resolution_percentage=100
 p=s.rra
+if '--software' in sys.argv:
+    p.hip=False
 p.path=sys.argv[-1]
 p.workflow='HYBRID'
 p.ee_samples=p.cycles_samples=4

@@ -11,6 +11,8 @@ root=Path(sys.argv[-1])
 s=bpy.context.scene
 r=s.render
 p=s.rra
+if '--software' in sys.argv:
+    p.hip=False
 p.path=str(root)
 r.resolution_x,r.resolution_y,r.resolution_percentage=640,360,100
 p.mode='BALANCED'
@@ -98,6 +100,7 @@ assert front[175,370,3]<.1 and front[15,20,3]==0
 assert back[175,320,0]<back[175,320,2]
 p.patch=True
 out=run(anim=True)
+assert x._status['intermediate']=='PNG'
 metrics=list(csv.DictReader((out/'quality.csv').open()))
 print('TRACK',metrics)
 assert [m['history'] for m in metrics]==['first','blend','camera','blend']

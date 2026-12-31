@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RRA 0.5.3 · RX 7700 XT 渲染实测</title>
+<style>
+:root{color-scheme:dark;--bg:#10151b;--ink:#f1f5f8;--dim:#a7b5c2;--old:#f8bb80;--new:#6fe2d7;--line:#303e49}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1092px,93%);margin:auto;padding:30px 0 65px}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+header{border-bottom:1px solid var(--line);padding-bottom:17px;color:var(--dim);font-size:13px;letter-spacing:1px}
+header b{letter-spacing:2px;color:var(--new)}h1{font-size:clamp(27px,4vw,43px);letter-spacing:-1px;margin:27px 0 4px;line-height:1.35}h2{font-size:21px;margin:0}p{margin:8px 0;color:var(--dim)}
+section{margin-top:30px;border-top:1px solid var(--line);padding-top:24px}
+nav{margin:24px 0 16px}button,select{font:inherit;color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:6px 13px;background:#19232c;cursor:pointer}
+button[aria-pressed=true]{background:var(--new);color:#092422;font-weight:650}button:hover,select:hover{border-color:var(--new)}
+.group{display:flex;gap:6px;flex-wrap:wrap}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.stats div{padding:17px 20px;border-radius:12px;background:#1a242e}
+small,.sub{color:var(--dim);font-size:13px}strong{font-size:clamp(23px,3vw,32px);display:block;line-height:1.5}
+.new{color:var(--new)}.old{color:var(--old)}
+table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:14px}td,th{text-align:right;padding:10px 9px;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left;padding-left:0}th{font-weight:400;color:var(--dim)}.scroll{overflow:auto;margin-top:12px}#scope{color:#d6e3e9;font-size:16px}
+svg{display:block;width:100%;height:auto;margin:12px 0;overflow:visible}text{font:14px "Segoe UI";fill:var(--dim)}
+#photo{position:relative;overflow:hidden;aspect-ratio:16/9;border-radius:10px;background:#090d10;margin-top:14px;touch-action:pan-y}
+#photo img{width:100%;position:absolute;inset:0;display:block;transform-origin:var(--focus,50% 50%);transform:scale(var(--z,1));pointer-events:none}
+#mask{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--split,50%)) 0 0)}
+#line{position:absolute;left:var(--split,50%);top:0;height:100%;width:2px;background:white;box-shadow:0 0 6px #000}
+#line:after{content:'↔';position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:white;color:#08151a;width:36px;line-height:36px;text-align:center;font-size:22px}
+#photo input{position:absolute;inset:0;margin:0;opacity:0;width:100%;height:100%;cursor:ew-resize}
+#photo:focus-within{outline:2px solid var(--new)}
+.tag{position:absolute;top:12px;padding:3px 10px;background:#07151fdf;border-radius:5px;font-size:13px}
+summary{cursor:pointer;color:var(--new)}details{margin-top:20px}input{accent-color:var(--new)}#idx{width:100%;margin:0}output{color:var(--ink)}.axis{display:flex;justify-content:space-between}
+@media(max-width:720px){main{padding-top:16px}.stats{grid-template-columns:1fr;gap:6px}.stats div{padding:12px}.stats strong{display:inline;margin-right:10px}.stats small:first-child{display:block}header{gap:5px}.row{gap:10px}button,select{font-size:14px;padding:6px 9px}svg{min-width:580px}.graph{overflow:auto}}
+</style>
+<main>
+<header><b>RRA　/　0.5.3</b><span>性能实测　·　2026.12.17　/　BLENDER 5.1.1</span></header>
+<h1>EEVEE 并行渲染实测</h1>
+<p>Radeon RX 7700 XT　·　16 采样　·　Motion 动态灯光场景　·　每组连续 16 帧</p>
+<nav><div id="sizes" class="group"><button>1080p</button><button>1440p</button><button>4K</button></div><span id="dims" class="sub"></span></nav>
+<div class="stats" id="stats"></div>
+<p id="scope"></p>
+<div class="scroll"><table><thead><tr><th>版本与模式</th><th>总耗时 / 秒</th><th>帧 / 秒</th><th>显存峰值 / MiB</th><th>后处理 / 毫秒</th><th>SSIM ↑</th><th>PSNR / dB ↑</th><th>边缘误差 ↓</th></tr></thead><tbody id="table"></tbody></table></div>
+<p class="sub">各版均衡档与同版原生 RGB 逐帧比较。峰值只统计渲染子进程的专用显存。每组只有一次计时，小幅变化应结合下方压力测试判断。</p>
+<section><div class="row"><h2>均衡档逐帧对比</h2><select id="metric" aria-label="图表指标"><option value="render_seconds">渲染与中间图 · 秒</option><option value="post_seconds">后处理 · 秒</option><option value="read_scale_seconds">读取与超分 · 秒</option><option value="vram_mib">显存采样峰值 · MiB</option><option value="ssim">亮度 SSIM</option><option value="edge_mae">边缘误差</option></select></div>
+<div class="graph"><svg id="plot" role="img" aria-label="两个版本的逐帧折线图" viewBox="0 0 1020 200"></svg></div>
+<input id="idx" type="range" min="1" max="16" value="12" aria-label="选择数据帧">
+<div class="row"><output id="values"></output><small>拖动查看数值　·　首帧含引擎启动</small></div>
+</section>
+<section><div class="row"><h2>画质对照　<small>第 12 帧原图</small></h2><div class="group"><select id="compare" aria-label="左侧图像"><option value="native">左侧 · 新版原生</option><option value="old">左侧 · 旧版均衡</option></select><select id="zoom" aria-label="查看区域"><option value="50% 50%">全画面</option><option value="49% 48%">主体 × 3</option><option value="18% 35%">左侧细线 × 3</option><option value="81% 32%">右侧细线 × 3</option><option value="50% 88%">地面倒影 × 3</option></select></div></div>
+<div id="photo"><img id="after" alt="新版均衡"><div id="mask"><img id="before" alt="对照原图"></div><div id="line"></div><span class="tag" style="left:10px" id="tag"></span><span class="tag" style="right:10px">0.5.3 均衡</span><input id="wipe" type="range" min="0" max="100" value="50" aria-label="左右分界线"></div>
+<p class="sub" id="quality"></p></section>
+<section><h2>4K 后台超分如何恢复</h2>
+<p>均衡档 4K 需要约 188.33 MiB 可选缓存。原来的 160 MiB 只能安排后台保存。自动预算把额度调到 192 MiB，在这台机器上可同时保留一帧后台任务和复用纹理。显存紧张时仍会收回纹理。</p>
+<p id="cache"></p>
+<details open><summary>另一轮对照 · 24 帧压力测试</summary>
+<p class="sub">使用场景原始阴影设置。1440p 原生及 4K 两种模式出现阴影缓冲不足。这批数据单独记录，不用于上方画质结论。</p>
+<div class="scroll"><table><thead><tr><th>均衡档</th><th>旧版 / 秒</th><th>新版 / 秒</th><th>耗时变化</th><th>旧版峰值 / MiB</th><th>新版峰值 / MiB</th></tr></thead><tbody id="stress"></tbody></table></div></details>
+<details><summary>测试条件、计时和画质指标</summary>
+<p>Windows x64，驱动 32.0.23017.1001。两版各自从安装包安装，使用独立配置。场景 442 个对象，约 37.4 万三角面。主表测试副本统一使用 1024 MiB 阴影池和 75% 阴影分辨率，光追及快速全局光照均为 1/2。原生与均衡都用 RRA 后台副本。均衡档锐化 0.2，轮廓保护开启。关闭防闪烁、补渲与合成。</p>
+<p>总时间包含副本、启动、渲染和写盘。并行处理时间存在重叠。每 0.1 秒左右按子进程 PID 采集专用显存，可能漏掉短峰值。逐帧显存按完成计数分组，图中缺失值留空。无锁频和温度控制。</p>
+<p>亮度 SSIM 采用不重叠的 8 × 8 块。PSNR 使用全序列 RGB 均方误差。边缘按原生亮度 3 × 3 邻域极差至少 32 选取，误差以 8 位通道值计。预览时可用均衡，细线和反射应在原生尺寸复核。</p>
+<p>后台 Render Result 在本机不可直接读取。新版用 Windows 短期临时文件、只读内存映射和 BGRA 纹理上传，仍有逻辑文件写入。系统是否将缓存写到物理磁盘取决于内存和文件系统。</p></details>
+</section></main>
+<script>
+const data=__DATA__, pictures=__IMAGES__;
+const el=id=>document.getElementById(id),fmt=(x,n=2)=>Number(x).toFixed(n),pct=(a,b)=>((b>a)?'+':'')+fmt((b/a-1)*100,1)+'%';
+const sizes=['1920x1080','2560x1440','3840x2160'],names=['1080p','1440p','4K'];
+let size,frames;
+const pair=(rows,s)=>rows.filter(x=>x.size===s&&x.mode==='parallel');
+function card(title,value,note){return '<div><small>'+title+'</small><strong>'+value+'</strong><small>'+note+'</small></div>'}
+function render(i){
+ size=sizes[i];
+ document.querySelectorAll('#sizes button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+ const [o,n]=pair(data.bench,size),rows=data.bench.filter(x=>x.size===size);
+ el('dims').textContent='均衡档　'+size.split('x').map(v=>Math.round(v/1.5)).join(' × ')+' → '+size.replace('x',' × ');
+ el('stats').innerHTML=card('新版均衡 · 总耗时',fmt(n.wall)+' 秒','旧版 '+fmt(o.wall)+' 秒　·　'+pct(o.wall,n.wall))+card('新版均衡 · 专用显存峰值',fmt(n.peak_mib,0)+' MiB','旧版 '+fmt(o.peak_mib,0)+' MiB　·　'+pct(o.peak_mib,n.peak_mib))+card('新版均衡 · 亮度 SSIM',fmt(n.ssim,5),'旧版 '+fmt(o.ssim,5)+'　·　越高越接近原生');
+ el('scope').textContent='本轮新版均衡比同版原生少用 '+fmt(100*(1-n.wall/rows[1].wall),1)+'% 时间。与旧版均衡相比，读取与超分从每帧 '+fmt(o.read_scale_ms)+' 毫秒变为 '+fmt(n.read_scale_ms)+' 毫秒。';
+ el('table').innerHTML=rows.map(x=>'<tr><td class="'+(x.version==='0.5.3'?'new':'old')+'">'+x.version+'　'+(x.mode==='native'?'原生':'均衡并行')+'</td>'+['wall','fps','peak_mib','post_ms','ssim','psnr','edge_mae'].map((k,j)=>'<td>'+(x[k]==null?'—':fmt(x[k],[2,3,0,2,5,2,3][j]))+'</td>').join('')+'</tr>').join('');
+ frames=[o,n].map(x=>pair(data.frames,size).filter(f=>f.version===x.version));
+ const diff=pair(data.cross,size);
+ el('quality').textContent='拖动分界线检查细线和倒影。两版均衡共 16 对帧，其中 '+diff.filter(r=>r.max_error===0).length+' 对逐像素一致，最大单通道差为 '+Math.max(...diff.map(d=>d.max_error))+'。此处对比独立重渲的结果。';
+ el('cache').textContent=names[i]+' 实测　·　计划 '+fmt(n.reserved_mib,2)+' / '+n.budget_mib+' MiB，纹理复用 '+n.hits+' 次，累计映射 '+fmt(n.mapped_bytes/1048576,1)+' MiB 临时图。';
+ plot();picture();
+}
+function picture(){
+ el('before').src=pictures[size][el('compare').value];el('after').src=pictures[size].new;
+ el('tag').textContent=el('compare').value==='old'?'0.5.2 均衡':'0.5.3 原生';
+ el('photo').style.setProperty('--focus',el('zoom').value);el('photo').style.setProperty('--z',el('zoom').selectedIndex?3:1);
+}
+function plot(){
+ const key=el('metric').value,ix=+el('idx').value-1,ss=key==='ssim';
+ const series=frames.map(g=>g.map(r=>r[key])),vals=series.flat().filter(v=>v!=null);
+ const lo=ss?Math.floor(Math.min(...vals)*1000-1)/1000:0,hi=ss?Math.ceil(Math.max(...vals)*1000+1)/1000:Math.max(...vals)*1.08||1;
+ const x=i=>68+i*62,y=v=>172-150*(v-lo)/(hi-lo),places=ss?5:key==='vram_mib'?0:4;
+ let svg='';
+ for(let j=0;j<=3;j++){const v=lo+(hi-lo)*j/3;svg+='<path stroke="#34424c" d="M68 '+y(v)+'H998"/><text x="60" y="'+(y(v)+4)+'" text-anchor="end">'+fmt(v,ss?3:hi>100?0:hi<.1?3:2)+'</text>'}
+ for(let j=0;j<16;j++)svg+='<text x="'+x(j)+'" y="194" text-anchor="middle">'+(j+1)+'</text>';
+ svg+='<path stroke="#8596a4" stroke-dasharray="3 4" d="M'+x(ix)+' 10V174"/>';
+ series.forEach((vs,g)=>{const c=g?'#6fe2d7':'#f8bb80';let d='';vs.forEach((v,j)=>{if(v==null)return;d+=(vs[j-1]==null?'M':'L')+x(j)+' '+y(v)+' ';svg+='<circle cx="'+x(j)+'" cy="'+y(v)+'" r="'+(ix===j?5:2.5)+'" fill="'+c+'"/>'});svg+='<path d="'+d+'" stroke="'+c+'" stroke-width="2" fill="none"/>'});
+ el('plot').innerHTML=svg;
+ el('values').innerHTML='第 '+(ix+1)+' 帧　'+series.map((vs,g)=>'<span class="'+(g?'new':'old')+'">0.5.'+(2+g)+'　'+(vs[ix]==null?'未采到':fmt(vs[ix],places))+'</span>').join('　');
+}
+el('stress').innerHTML=sizes.map((s,i)=>{const [a,b]=pair(data.stress,s);return '<tr><td>'+names[i]+'</td><td>'+fmt(a.wall)+'</td><td>'+fmt(b.wall)+'</td><td>'+pct(a.wall,b.wall)+'</td><td>'+fmt(a.peak_mib,0)+'</td><td>'+fmt(b.peak_mib,0)+'</td></tr>'}).join('');
+document.querySelectorAll('#sizes button').forEach((b,j)=>b.onclick=()=>render(j));
+el('idx').oninput=el('metric').onchange=plot;
+el('zoom').onchange=el('compare').onchange=picture;
+el('wipe').oninput=()=>el('photo').style.setProperty('--split',el('wipe').value+'%');
+render(2);
+</script></html>
+

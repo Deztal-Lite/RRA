@@ -8,6 +8,8 @@ import numpy as np
 root=Path(sys.argv[-1]).resolve()
 s=bpy.context.scene
 p=s.rra
+if '--software' in sys.argv:
+    p.hip=False
 p.workflow='HYBRID'
 s.frame_start=1
 s.frame_end=8
@@ -19,6 +21,9 @@ p.keep_layers=False
 p.stability=False
 p.contacts=False
 p.reuse=True
+if '--software' in sys.argv:
+    s.render.resolution_percentage=25
+    p.ee_samples=p.cycles_samples=2
 records=[]
 def run(tag,mode,cache=True):
     p.mode=mode

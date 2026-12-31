@@ -7,6 +7,8 @@ from mathutils import Vector
 
 s=bpy.context.scene
 p=s.rra
+if '--software' in sys.argv:
+    p.hip=False
 root=Path(sys.argv[-1]).resolve()
 root.mkdir(exist_ok=True,parents=True)
 hero=p.subject
@@ -79,13 +81,16 @@ for f in range(1,74):
     cam.rotation_euler=(Vector((.12,0,1.02))-cam.location).to_track_quat('-Z','Y').to_euler()
     cam.keyframe_insert(data_path='location',frame=f)
     cam.keyframe_insert(data_path='rotation_euler',frame=f)
+if '--software' in sys.argv:
+    s.render.resolution_percentage=25
+    p.ee_samples=p.cycles_samples=2
 s.frame_set(1)
 bpy.ops.wm.save_as_mainfile(filepath=str(root/'Motion.blend'))
 assert bpy.ops.rra.render(action='HYBRID',animation=True)=={'FINISHED'}
 task=addon._active
 (root/'run.txt').write_text(str(task.root),encoding='utf8')
 print('JOB',task.root,flush=True)
-deadline=time.monotonic()+420
+deadline=time.monotonic()+(1800 if "--software" in sys.argv else 420)
 while addon._active:
     if time.monotonic()>deadline:
         bpy.ops.rra.cancel()
